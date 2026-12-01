@@ -15,6 +15,7 @@ import {
   type KpiTicketInput,
   type MonthlyCategoryMatrix,
 } from '@/lib/kpi-metrics';
+import { errMsg } from '@/lib/errors';
 
 // Priority labels PT-BR
 const PRIORITY_LABEL: Record<string, string> = {
@@ -46,13 +47,7 @@ const SLA_OUTCOME_LABEL: Record<string, string> = {
 const BRAND_NAVY = '1E3A5F';
 const BRAND_INDIGO = '4F46E5';
 const BRAND_EMERALD = '059669';
-const BRAND_AMBER = 'D97706';
-const BRAND_RED = 'DC2626';
 const COLOR_WHITE = 'FFFFFF';
-const COLOR_LIGHT_BLUE = 'EFF6FF';
-const COLOR_LIGHT_GREEN = 'ECFDF5';
-const COLOR_LIGHT_AMBER = 'FFFBEB';
-const COLOR_LIGHT_RED = 'FEF2F2';
 
 export async function GET(request: Request) {
   try {
@@ -346,9 +341,9 @@ export async function GET(request: Request) {
         'Content-Disposition': `attachment; filename="${filename}"`,
       },
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Export Excel error:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: errMsg(error) }, { status: 500 });
   }
 }
 
@@ -423,7 +418,7 @@ function buildSgiWorksheet(matrix: MonthlyCategoryMatrix): XLSX.WorkSheet {
 }
 
 /** Auto-fit column widths based on content length */
-function autoFitColumns(ws: XLSX.WorkSheet, rows: Record<string, any>[]) {
+function autoFitColumns(ws: XLSX.WorkSheet, rows: Record<string, unknown>[]) {
   if (!rows.length) return;
   const keys = Object.keys(rows[0]);
   ws['!cols'] = keys.map(key => {
@@ -454,7 +449,7 @@ function styleHeaderRow(ws: XLSX.WorkSheet, headers: string[], bgColor: string) 
 }
 
 /** Highlight KPI section headers (rows that start with ▶) */
-function styleKpiHighlightRows(ws: XLSX.WorkSheet, rows: Record<string, any>[]) {
+function styleKpiHighlightRows(ws: XLSX.WorkSheet, rows: Record<string, unknown>[]) {
   const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
   rows.forEach((row, rowIndex) => {
     const kpiVal = String(row['KPI'] || '');

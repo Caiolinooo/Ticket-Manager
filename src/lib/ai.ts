@@ -101,6 +101,7 @@ async function callCustomAi(url: string, apiKey: string, prompt: string): Promis
       );
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- formatos de resposta variam por provedor (OpenAI, Ollama, ...)
     let data: any;
     try {
       data = JSON.parse(rawText);

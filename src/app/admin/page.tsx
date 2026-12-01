@@ -1,13 +1,17 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+
+type ActiveTab = 'tickets' | 'pending' | 'kpis' | 'inventory' | 'simulator' | 'settings';
+interface NavItem { tab: ActiveTab; icon: React.ElementType; label: string; badge?: number; badgeColor?: string; hasDot?: boolean }
+
 import { 
-  LogOut, MessageSquare, AlertCircle, CheckCircle, Clock, Send, 
-  ShieldAlert, User, Cpu, Sparkles, Filter, Search, Download, 
+  LogOut, MessageSquare, AlertCircle, CheckCircle, Send, 
+  Cpu, Sparkles, Search, 
   RefreshCw, Bot, Check, X, BarChart3, Database, MessageSquareWarning, 
-  Settings2, ChevronRight,
-  Zap, Wrench, Pencil, UserPlus
+  Settings2,
+  Zap, Wrench, Pencil, UserPlus, Package
 } from 'lucide-react';
 import {
   canAccessOperatorArea,
@@ -19,6 +23,8 @@ import {
 import { categorySelectOptions } from '@/lib/ticket-categories';
 import { RoleBadge } from '@/components/permission-gates';
 import { KpiDashboard } from '@/components/kpi-dashboard';
+import { InventoryDashboard } from '@/components/inventory-dashboard';
+import { errMsg } from '@/lib/errors';
 
 interface UserInfo {
   id: string;
@@ -161,7 +167,7 @@ export default function AdminDashboard() {
   const router = useRouter();
   
   // Navigation tabs
-  const [activeTab, setActiveTab] = useState<'tickets' | 'pending' | 'kpis' | 'simulator' | 'settings'>('tickets');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('tickets');
   
   const [user, setUser] = useState<UserInfo | null>(null);
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -287,8 +293,8 @@ export default function AdminDashboard() {
         const errData = await res.json();
         alert('Erro ao salvar: ' + errData.error);
       }
-    } catch (err: any) {
-      alert('Erro ao salvar: ' + err.message);
+    } catch (err) {
+      alert('Erro ao salvar: ' + errMsg(err));
     } finally {
       setSettingsLoading(false);
     }
@@ -325,7 +331,7 @@ export default function AdminDashboard() {
       }
       setTechnicians(data.technicians || []);
     } catch (err: unknown) {
-      setTechnicianError(err instanceof Error ? err.message : 'Erro ao carregar técnicos');
+      setTechnicianError(err instanceof Error ? errMsg(err) : 'Erro ao carregar técnicos');
     } finally {
       setTechniciansLoading(false);
     }
@@ -356,7 +362,7 @@ export default function AdminDashboard() {
       setPortalSearchHint(users.length === 0 ? 'Nenhum usuário encontrado no Portal' : '');
     } catch (err: unknown) {
       setPortalSearchResults([]);
-      setPortalSearchHint(err instanceof Error ? err.message : 'Erro ao buscar no Portal');
+      setPortalSearchHint(err instanceof Error ? errMsg(err) : 'Erro ao buscar no Portal');
     } finally {
       setPortalSearchLoading(false);
     }
@@ -445,7 +451,7 @@ export default function AdminDashboard() {
       await loadTechnicians();
       setTimeout(() => setTechnicianSuccess(''), 4000);
     } catch (err: unknown) {
-      setTechnicianError(err instanceof Error ? err.message : 'Erro ao salvar técnico');
+      setTechnicianError(err instanceof Error ? errMsg(err) : 'Erro ao salvar técnico');
     } finally {
       setTechnicianSaving(false);
     }
@@ -467,7 +473,7 @@ export default function AdminDashboard() {
       }
       await loadTechnicians();
     } catch (err: unknown) {
-      setTechnicianError(err instanceof Error ? err.message : 'Erro ao alterar status');
+      setTechnicianError(err instanceof Error ? errMsg(err) : 'Erro ao alterar status');
     }
   };
 
@@ -512,26 +518,14 @@ export default function AdminDashboard() {
           await loadTechnicians();
         }
       } catch (err) {
-        console.error('Error loading initial data:', err instanceof Error ? err.message : err);
+        console.error('Error loading initial data:', err instanceof Error ? errMsg(err) : err);
         router.replace('/');
       }
     }
     loadData();
   }, [router]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [selectedTicket?.messages]);
-
-  useEffect(() => {
-    if (selectedTicket) {
-      loadAiFix(selectedTicket.id);
-    } else {
-      setAiFixText('');
-    }
-  }, [selectedTicket?.id]);
-
-  const loadAiFix = async (ticketId: string) => {
+  const loadAiFix = useCallback(async (ticketId: string) => {
     setAiFixLoading(true);
     setAiFixText('');
     try {
@@ -546,12 +540,27 @@ export default function AdminDashboard() {
       } else {
         setAiFixText('Não foi possível gerar soluções recomendadas pela IA.');
       }
-    } catch (err) {
+    } catch {
       setAiFixText('Erro na comunicação com a API de IA.');
     } finally {
       setAiFixLoading(false);
     }
-  };
+  }, []);
+
+  const selectedMessages = selectedTicket?.messages;
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [selectedMessages]);
+
+  const selectedId = selectedTicket?.id;
+  useEffect(() => {
+    // adiado para o próximo tick: evita setState síncrono dentro do efeito
+    const t = setTimeout(() => {
+      if (selectedId) void loadAiFix(selectedId);
+      else setAiFixText('');
+    }, 0);
+    return () => clearTimeout(t);
+  }, [selectedId, loadAiFix]);
 
   const handleLogout = async () => {
     try {
@@ -613,8 +622,8 @@ export default function AdminDashboard() {
           msg: base + counts + warn,
         });
       }
-    } catch (err: any) {
-      setSyncResult({ success: false, msg: `Falha na sincronização: ${err.message}` });
+    } catch (err) {
+      setSyncResult({ success: false, msg: `Falha na sincronização: ${errMsg(err)}` });
     } finally {
       setSyncing(false);
       setTimeout(() => setSyncResult(null), 6000);
@@ -752,7 +761,7 @@ export default function AdminDashboard() {
 
     try {
       const route = simPlatform === 'TEAMS' ? '/api/integrations/teams' : '/api/integrations/exchange';
-      const body: any = {
+      const body: Record<string, string> = {
         senderName: simSenderName,
         senderEmail: simSenderEmail,
         content: simContent.trim(),
@@ -788,8 +797,8 @@ export default function AdminDashboard() {
       }
 
       setSimContent('');
-    } catch (err: any) {
-      alert('Erro na simulação: ' + err.message);
+    } catch (err) {
+      alert('Erro na simulação: ' + errMsg(err));
     } finally {
       setSimLoading(false);
     }
@@ -951,16 +960,17 @@ export default function AdminDashboard() {
         {/* Left Navigation bar */}
         <aside className="w-60 border-r border-white/5 bg-slate-950/30 flex flex-col shrink-0 hidden lg:flex">
           <div className="p-4 flex flex-col gap-1">
-            {[
+            {([
               { tab: 'tickets', icon: MessageSquare, label: 'Fila de Tickets', badge: tickets.filter(t => t.status === 'OPEN').length },
               { tab: 'pending', icon: MessageSquareWarning, label: 'Pendências', badge: pendingTraces.length, badgeColor: 'red' },
               { tab: 'kpis', icon: BarChart3, label: 'Relatórios & KPIs' },
+              { tab: 'inventory', icon: Package, label: 'Estoque TI' },
               ...(canSyncMicrosoft(user) ? [{ tab: 'simulator', icon: Zap, label: 'Simulador' }] : []),
               ...(canManageSettings(user) ? [{ tab: 'settings', icon: Settings2, label: 'Configurações' }] : []),
-            ].map(({ tab, icon: Icon, label, badge, badgeColor }: any) => (
+            ] as NavItem[]).map(({ tab, icon: Icon, label, badge, badgeColor }) => (
               <button
                 key={tab}
-                onClick={() => setActiveTab(tab as any)}
+                onClick={() => setActiveTab(tab)}
                 className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                   activeTab === tab
                     ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20'
@@ -998,16 +1008,17 @@ export default function AdminDashboard() {
 
         {/* Mobile Bottom Nav */}
         <div className="lg:hidden fixed bottom-0 inset-x-0 h-16 bg-[#030712]/95 border-t border-white/5 flex items-center justify-around z-30 px-2 backdrop-blur">
-          {[
+          {([
             { tab: 'tickets', icon: MessageSquare, label: 'Tickets' },
             { tab: 'pending', icon: MessageSquareWarning, label: 'Pendências', hasDot: pendingTraces.length > 0 },
             { tab: 'kpis', icon: BarChart3, label: 'KPIs' },
+            { tab: 'inventory', icon: Package, label: 'Estoque' },
             ...(canSyncMicrosoft(user) ? [{ tab: 'simulator', icon: Zap, label: 'Simulador' }] : []),
             ...(canManageSettings(user) ? [{ tab: 'settings', icon: Settings2, label: 'Config' }] : []),
-          ].map(({ tab, icon: Icon, label, hasDot }: any) => (
+          ] as NavItem[]).map(({ tab, icon: Icon, label, hasDot }) => (
             <button
               key={tab}
-              onClick={() => setActiveTab(tab as any)}
+              onClick={() => setActiveTab(tab)}
               className={`flex flex-col items-center gap-1 text-[10px] font-semibold relative ${
                 activeTab === tab ? 'text-indigo-400' : 'text-slate-500'
               }`}
@@ -1403,7 +1414,7 @@ export default function AdminDashboard() {
                           
                           <div className="bg-slate-950/60 border border-white/5 rounded-xl p-4 mt-2">
                             <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5">Mensagem:</p>
-                            <p className="text-sm text-slate-200 leading-relaxed italic">"{trace.rawContent}"</p>
+                            <p className="text-sm text-slate-200 leading-relaxed italic">&quot;{trace.rawContent}&quot;</p>
                           </div>
                         </div>
 
@@ -1440,7 +1451,10 @@ export default function AdminDashboard() {
             />
           )}
 
-          {/* TAB 4: SIMULADOR DE INJEÇÃO */}
+          {/* TAB 4: ESTOQUE TI */}
+          {activeTab === 'inventory' && <InventoryDashboard />}
+
+          {/* TAB 5: SIMULADOR DE INJEÇÃO */}
           {activeTab === 'simulator' && (
             <div className="flex-1 flex flex-col p-6 overflow-y-auto text-left max-w-2xl mx-auto w-full space-y-6">
               <div>

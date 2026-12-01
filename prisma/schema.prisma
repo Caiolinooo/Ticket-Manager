@@ -118,3 +118,60 @@ model SystemConfig {
 
   @@schema("ticket_support")
 }
+
+/// Um ativo (linha) de uma aba da planilha de inventário no SMB.
+model InventoryItem {
+  id         String   @id @default(uuid())
+  sheet      String
+  /// serial || asset-name || r<linha> — identifica a linha na planilha
+  rowKey     String
+  type       String   @default("")
+  brand      String   @default("")
+  model      String   @default("")
+  serial     String   @default("")
+  assetName  String   @default("")
+  assignedTo String   @default("")
+  status     String   @default("")
+  location   String   @default("")
+  /// Todas as colunas originais da linha: { "CABEÇALHO": valor }
+  data       Json     @default("{}")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  changes InventoryChange[]
+
+  @@unique([sheet, rowKey])
+  @@index([type])
+  @@index([status])
+  @@schema("ticket_support")
+}
+
+/// Histórico/auditoria e fila de aprovação das alterações de inventário.
+model InventoryChange {
+  id          String    @id @default(uuid())
+  itemId      String?
+  sheet       String
+  rowKey      String
+  itemLabel   String    @default("")
+  /// CREATE | UPDATE | DELETE
+  action      String
+  /// { "CAMPO": { "from": x, "to": y } }
+  diff        Json
+  /// DASHBOARD | SPREADSHEET
+  source      String
+  /// PENDING | APPLIED | REJECTED | OVERRIDDEN | WRITE_FAILED
+  status      String
+  authorId    String?
+  authorName  String
+  decidedById String?
+  decidedBy   String?
+  decidedAt   DateTime?
+  note        String?
+  createdAt   DateTime  @default(now())
+
+  item InventoryItem? @relation(fields: [itemId], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([itemId])
+  @@schema("ticket_support")
+}

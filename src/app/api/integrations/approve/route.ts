@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db';
 import { analyzeIncomingMessage } from '@/lib/ai';
 import { getSession } from '@/lib/auth';
 import { canApproveIntegrations } from '@/lib/permissions';
+import { errMsg } from '@/lib/errors';
 
 export async function POST(request: Request) {
   try {
@@ -108,8 +109,8 @@ export async function POST(request: Request) {
       success: true,
       ticket
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Approve trace error:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: errMsg(error) }, { status: 500 });
   }
 }

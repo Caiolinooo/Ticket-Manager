@@ -5,6 +5,22 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.4.0] - 2026-12-01
+
+### Added
+- Aba **Estoque TI** (`InventoryDashboard`): inventário de ativos sincronizado em tempo real com a planilha `inventario-2026.xlsx` no servidor SMB (abas `laptop-desktop`, `Monitores`, `Celulares`, `Impressoras`).
+- Indicadores (ativos, em estoque, em uso, aguardando aprovação), gráficos por tipo e por planilha, busca e filtros; atualização ao vivo via SSE (`/api/inventory/stream`) com releitura de segurança a cada 30 s.
+- Edição pelo dashboard grava de volta no `.xlsx` (ExcelJS, preserva formatação) com cópia diária de segurança em `Antigos/`.
+- Controle por usuário: **ADMIN** aplica direto; **TECHNICIAN** gera alteração pendente que o admin **aprova, nega ou sobrescreve**; histórico completo (autor, decisão, antes/depois) com **reverter**. Edições feitas direto na planilha também entram no histórico.
+- Watcher no servidor (`src/instrumentation.ts`): detecta mudança da planilha por hash (`SMB_POLL_SECONDS`, padrão 20 s) e sincroniza.
+- Tabelas `InventoryItem` e `InventoryChange` (migration `20261201_inventory`) e rotas `GET/POST /api/inventory`, `PATCH/DELETE /api/inventory/[id]`, `GET /api/inventory/changes`, `POST /api/inventory/changes/[id]`, `POST /api/inventory/sync`.
+- Variáveis `SMB_*` no `.env.example`. Requer `smbclient` instalado no servidor.
+
+### Changed
+- `next` 16.2.10 → 16.4.6; `xlsx` → 0.20.3 (distribuição oficial SheetJS); `overrides` para `uuid` e `effect`. `npm audit`: 0 vulnerabilidades (antes: 2 críticas, 22 altas).
+- Lint zerado (`eslint src` sem erros/avisos): `catch` tipados com `errMsg` (`src/lib/errors.ts`), tipos de navegação no Admin, efeitos sem `setState` síncrono, relógio do KPI em estado.
+- `package.json` → **1.4.0**.
+
 ## [1.3.2] - 2026-07-30
 
 ### Added
@@ -53,7 +69,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - Agrupamento de traces, Direct Fix / auditoria, portal client auth, baseline do produto.
 
-[1.3.2]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.1...HEAD
+[1.4.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.2...HEAD
+[1.3.2]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.2.2...v1.3.0
 

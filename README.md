@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.3.2  
+**Versão:** 1.4.0  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -20,6 +20,7 @@ Principais capacidades:
 - Painel Admin (configuração, sync manual, revisão de traces)
 - Operadores ADMIN e TECHNICIAN (técnicos via Portal)
 - Relatórios & KPIs unificados do setor (SLA, MTTR, MTTFR, export Excel)
+- **Estoque TI**: dashboard em tempo real sincronizado com a planilha de inventário no SMB (edição com aprovação do admin e histórico)
 - Persistência PostgreSQL (Prisma)
 
 ---
@@ -62,6 +63,10 @@ Copie `.env.example` para `.env` e preencha (nunca commite secrets):
 | `MS_GRAPH_CLIENT_SECRET` | Client secret do app |
 | `MS_GRAPH_TENANT_ID` | Directory (tenant) ID |
 | `GEMINI_API_KEY` | Chave Gemini (opcional se já existir em SystemConfig) |
+| `SMB_HOST` / `SMB_SHARE` / `SMB_DOMAIN` | Servidor, share e domínio da planilha de inventário |
+| `SMB_USER` / `SMB_PASS` | Credenciais SMB (sem `SMB_PASS` o Estoque TI fica desativado) |
+| `SMB_PATH` / `SMB_BACKUP_DIR` | Arquivo `.xlsx` e pasta das cópias diárias de segurança |
+| `SMB_POLL_SECONDS` | Intervalo de verificação da planilha (padrão 20) |
 
 Configurações adicionais ficam em **SystemConfig** (banco / Admin UI), não necessariamente no `.env`.
 
@@ -125,6 +130,18 @@ Fuso usado nos rótulos de período: `America/Fortaleza` (UTC−3).
 ```bash
 node scripts/smoke-kpi-metrics.mjs
 ```
+
+---
+
+## Estoque TI (inventário em tempo real)
+
+Aba **Estoque TI** do painel Admin. Cada linha das abas da planilha SMB (`inventario-2026.xlsx`) é um ativo; o servidor detecta mudanças no arquivo (hash, a cada `SMB_POLL_SECONDS`) e o dashboard atualiza ao vivo via SSE.
+
+- **ADMIN**: edita, cria e exclui direto — a alteração é gravada no `.xlsx` (com cópia diária em `Antigos/`).
+- **TECHNICIAN**: a alteração fica **pendente**; o admin **aprova, nega ou sobrescreve**.
+- **Histórico**: quem alterou, antes/depois e quem decidiu (inclui edições feitas direto na planilha); o admin pode **reverter**.
+- Requisitos: `smbclient` instalado no servidor (`apt install smbclient`), variáveis `SMB_*` e a migration `prisma/migrations/20261201_inventory/migration.sql` aplicada.
+- Evite deixar a planilha aberta no Excel durante a gravação.
 
 ---
 
@@ -311,7 +328,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.3.2**)
-- Tags Git: `v1.3.2`, …
+- Semântico em `package.json` (atual: **1.4.0**)
+- Tags Git: `v1.4.0`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

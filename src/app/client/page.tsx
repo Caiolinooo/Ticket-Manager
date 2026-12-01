@@ -3,10 +3,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { 
-  LogOut, Plus, MessageSquare, AlertCircle, 
+  LogOut, Plus, MessageSquare, 
   HelpCircle, CheckCircle, Clock, Send, ShieldAlert, User, Sparkles
 } from 'lucide-react';
 import { categorySelectOptions } from '@/lib/ticket-categories';
+import { errMsg } from '@/lib/errors';
 
 interface UserInfo {
   id: string;
@@ -93,7 +94,7 @@ export default function ClientPortal() {
           setTickets(ticketsData.tickets);
         }
       } catch (err) {
-        console.error('Error loading data:', err instanceof Error ? err.message : err);
+        console.error('Error loading data:', err instanceof Error ? errMsg(err) : err);
         router.replace('/');
       }
     }
@@ -145,8 +146,8 @@ export default function ClientPortal() {
       setNewDescription('');
       setNewCategory('Geral');
       setNewPriority('MEDIUM');
-    } catch (err: any) {
-      setFormError(err.message || 'Falha ao criar chamado.');
+    } catch (err) {
+      setFormError(errMsg(err) || 'Falha ao criar chamado.');
     } finally {
       setFormLoading(false);
     }

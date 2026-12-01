@@ -136,8 +136,11 @@ async function getIntegrationConfig(): Promise<{
  * Generic paginated fetcher for Microsoft Graph endpoints.
  * Follows @odata.nextLink automatically. Throws GraphHttpError on first failed page.
  */
-async function fetchAllPages(url: string, token: string, label = ''): Promise<any[]> {
-  const results: any[] = [];
+/** Item genérico retornado pelo Microsoft Graph (schema varia por endpoint). */
+type GraphItem = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+async function fetchAllPages(url: string, token: string, label = ''): Promise<GraphItem[]> {
+  const results: GraphItem[] = [];
   let nextUrl: string | null = url;
 
   while (nextUrl) {
@@ -151,7 +154,7 @@ async function fetchAllPages(url: string, token: string, label = ''): Promise<an
       throw new GraphHttpError(pageRes.status, errBody, label);
     }
 
-    const pageData: { value?: any[]; '@odata.nextLink'?: string } = await pageRes.json();
+    const pageData: { value?: GraphItem[]; '@odata.nextLink'?: string } = await pageRes.json();
     if (Array.isArray(pageData.value)) {
       results.push(...pageData.value);
     }

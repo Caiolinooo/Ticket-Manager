@@ -11,6 +11,7 @@ import {
 import type { MicrosoftMessage } from '@/lib/microsoft';
 import { getSession } from '@/lib/auth';
 import { canTriggerPendencyScan, canSyncMicrosoft } from '@/lib/permissions';
+import { errMsg } from '@/lib/errors';
 
 export async function GET() {
   try {
@@ -49,9 +50,9 @@ export async function GET() {
         ? (collection.errors[0] || 'Falha na coleta Exchange')
         : undefined,
     }, { status: hasHardFailure ? 502 : 200 });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Exchange integration error:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: errMsg(error) }, { status: 500 });
   }
 }
 
@@ -106,8 +107,8 @@ export async function POST(request: Request) {
       trace,
       aiAnalysis,
     });
-  } catch (error: any) {
+  } catch (error) {
     console.error('Exchange injection error:', error);
-    return NextResponse.json({ success: false, error: error.message }, { status: 500 });
+    return NextResponse.json({ success: false, error: errMsg(error) }, { status: 500 });
   }
 }

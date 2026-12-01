@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   Calendar,
@@ -249,9 +249,16 @@ export function KpiDashboard({
     [tickets, range]
   );
 
+  // relógio em estado: o relatório é recalculado a cada minuto sem chamar Date.now() no render
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+
   const report = useMemo(
-    () => computeKpiReport(periodTickets.map(toInput), Date.now(), range),
-    [periodTickets]
+    () => computeKpiReport(periodTickets.map(toInput), now, range),
+    [periodTickets, now, range]
   );
 
   const trend = useMemo(() => {
