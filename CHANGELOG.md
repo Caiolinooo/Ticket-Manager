@@ -5,6 +5,27 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.0] - 2026-12-02
+
+### Added
+- **Procedimento interno no sistema** (PR-TI-01 R1, AN-TI-002 e Mapa de Processo FR-GQ-SGQ-033), com o painel **Como funciona** na aba Termos:
+  - **Admissão**: aba *Rastrear → Ativos sem termo* (todo colaborador assina o AN-TI-002 na admissão), com quem já tem equipamento na planilha primeiro.
+  - **Desligamento**: quando o RH do Portal marca "Desligado" e a planilha ainda mostra equipamento com a pessoa, o sistema cria **sozinho, de hora em hora**, o rascunho de devolução ligado à entrega (nunca duplica); botão *Gerar rascunhos de devolução agora*.
+  - **Guarda**: cada termo assinado mostra até quando deve ser guardado (5 anos após a devolução ou o desligamento).
+  - **Planilha desatualizada**: devolução assinada mas planilha ainda mostrando o equipamento com a pessoa aparece como "Devolvido — planilha desatualizada".
+- **Cards por funcionário**: um card por pessoa com o que está com ela pelos termos e o histórico de entregas e devoluções agrupado dentro.
+- **Contas duplicadas no Portal** (conta corporativa + cadastro do RH da mesma pessoa) tratadas como uma só, pela conta ativa/corporativa — corrige pessoas ativas que apareciam como "desativadas" (ex.: Cristina Beghelli). Nunca junta quem o RH marcou como desligado.
+- **Conferência dos termos antigos com o original**: selo *Conferido com o original*; leitura dos PDFs escaneados por dois leitores de IA (Gemini e IA local da VM) comparada com o Word e com o termo, e conferência visual das folhas manuscritas.
+- Ao assinar desenhando na tela, o funcionário que ainda não tem assinatura no Portal pode marcar **"salvar também como minha assinatura no Portal"** (gravada só com o consentimento dele, nunca por cima de uma existente).
+
+### Fixed
+- Devoluções antigas corrigidas a partir do papel: datas manuscritas (ex.: 07/05 lido como 04/05 pelas IAs), condições e anotações, itens devolvidos (ex.: só o celular) e a entrega de origem certa.
+- "Trocas de notebook" arquivadas na pasta de devolução eram termos de **entrega**; cópia duplicada anexada ao termo certo.
+- A importação não reimporta as cópias que o próprio sistema salvou na rede nem cópias extras já anexadas.
+
+### Changed
+- `package.json` → **1.8.0**.
+
 ## [1.7.2] - 2026-12-02
 
 ### Added

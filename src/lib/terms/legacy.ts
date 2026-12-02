@@ -5,7 +5,7 @@ import { prisma } from '@/lib/db';
 import { downloadDir, getFile, listDir } from '@/lib/inventory/smb';
 import type { Condition, EmployeeSnap } from './docx';
 import { parseLegacyDocx, type LegacyDoc } from './legacy-parse';
-import { distance, norm, resolveLabel, tokens, type LinkInfo, type Person } from './match';
+import { canonical, distance, norm, resolveLabel, tokens, type LinkInfo, type Person } from './match';
 import { listPeople } from './portal';
 import { loadLinks, type TermItem } from './service';
 import { namesCompatible, sameKind } from './equip-match';
@@ -30,6 +30,10 @@ export interface LegacyMeta {
   key: string;
   word?: string; pdf?: string; extraPdfs?: string[];
   scan: boolean; approxDate: boolean; review: string[];
+  /** conferência humana contra o PDF escaneado (o que está no termo foi lido do papel) */
+  verified?: { at: string; by: string; how: string };
+  /** pasta do PDF quando não é a padrão do tipo (ex.: devolução preenchida dentro do PDF de entrega) */
+  pdfFolder?: 'delivery' | 'return';
 }
 
 /* ───────────── origem dos arquivos (rede ou, em testes, uma pasta local) ───────────── */
@@ -161,11 +165,13 @@ interface ParsedWord { ref: FileRef; doc: LegacyDoc; person: { id: string; inPor
 function personFromDoc(doc: LegacyDoc, people: Person[], links: Map<string, LinkInfo>): ParsedWord['person'] & { conflict?: string } {
   const paper = doc.employee.name;
   let conflict: string | undefined;
+  // o nome do papel confere com alguma das contas da pessoa no Portal (principal ou duplicada)?
+  const sameName = (p: Person) => people.some((x) => (x.id === p.id || x.aliasOf === p.id) && namesCompatible(paper, x.name));
   // 1) e-mail do documento → só vale se o nome também for compatível (o papel pode ter e-mail de outra pessoa)
   const email = doc.employee.emailCorporate.trim().toLowerCase();
-  const byEmail = email ? people.filter((p) => p.email === email) : [];
+  const byEmail = email ? people.filter((p) => p.email === email).map((p) => canonical(p, people)) : [];
   if (byEmail.length === 1) {
-    if (namesCompatible(paper, byEmail[0].name)) return { id: byEmail[0].id, inPortal: true, person: byEmail[0] };
+    if (sameName(byEmail[0])) return { id: byEmail[0].id, inPortal: true, person: byEmail[0] };
     conflict = `O e-mail do documento (${email}) pertence a "${byEmail[0].name}" no Portal, outro nome — vínculo não feito`;
   }
   // 2) nome completo ou primeiro+último nome → também exige nomes compatíveis (evita "Marcelo Silva" = "Marcelo Silva")
@@ -174,7 +180,7 @@ function personFromDoc(doc: LegacyDoc, people: Person[], links: Map<string, Link
   for (const l of labels) {
     const r = resolveLabel(l, people, links);
     if (r.kind !== 'person') continue;
-    if (namesCompatible(paper, r.person.name)) return { id: r.person.id, inPortal: true, person: r.person };
+    if (sameName(r.person)) return { id: r.person.id, inPortal: true, person: r.person };
     conflict = conflict ?? `O nome parece o de "${r.person.name}" no Portal, mas os nomes não conferem — vínculo não feito`;
   }
   return { id: `manual:${norm(paper)}`, inPortal: false, person: null, conflict };
@@ -197,6 +203,14 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
   const invRows: InvRow[] = inv.map((r) => ({ ...r, data: (r.data ?? {}) as Record<string, string> }));
   const invIdx = buildInvIndex(invRows);
   const done = new Set(existingRows.map((r) => ((r.signedMeta ?? {}) as { legacy?: LegacyMeta }).legacy?.key).filter(Boolean) as string[]);
+  // arquivos que só aparecem como cópia extra de um termo antigo (ex.: cópia achada na pasta errada) nunca viram termo novo
+  const legacyMetas = existingRows.map((r) => ((r.signedMeta ?? {}) as { legacy?: LegacyMeta }).legacy).filter(Boolean) as LegacyMeta[];
+  const primary = new Set(legacyMetas.flatMap((l) => [l.word, l.pdf]).filter(Boolean) as string[]);
+  const extrasOnly = new Set(legacyMetas.flatMap((l) => l.extraPdfs ?? []).filter((n) => !primary.has(n)));
+  // arquivos que o próprio sistema salvou na rede (termos assinados no portal) não são termos antigos
+  const ours = new Set((await prisma.responsibilityTerm.findMany({ where: { source: { not: 'LEGACY' } }, select: { smbPath: true, events: true } }))
+    .flatMap((t) => [t.smbPath ?? '', ...((t.events ?? []) as Array<{ text: string }>).filter((e) => e.text.startsWith('Cópia salva na pasta de rede:')).flatMap((e) => e.text.replace('Cópia salva na pasta de rede:', '').split(' · '))])
+    .map((p) => p.trim().split('/').pop() ?? '').filter(Boolean));
 
   /* quem tem hoje cada equipamento (pela planilha) */
   const holder = new Map<string, string>();
@@ -209,7 +223,7 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
   /* 1. Words → entregas */
   const words: ParsedWord[] = [];
   const problems: string[] = [];
-  for (const ref of files.filter((f) => f.folder === 'word')) {
+  for (const ref of files.filter((f) => f.folder === 'word' && !ours.has(f.name))) {
     const buf = wordBufs.get(ref.name);
     if (!buf) continue;
     try {
@@ -280,7 +294,7 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
   };
 
   /* 3. PDFs de entrega → pareia com o Word da mesma pessoa mais próximo em data */
-  const pdfs = files.filter((f) => f.folder !== 'word');
+  const pdfs = files.filter((f) => f.folder !== 'word' && !ours.has(f.name) && !extrasOnly.has(f.name));
   // um PDF na pasta de devolução cujo nome diz "entrega" é, na verdade, uma entrega
   const isDelivery = (f: FileRef) => f.folder === 'delivery' || /entrega/i.test(f.name);
   const deliveryPdfs = pdfs.filter(isDelivery).map((f) => ({ f, who: personOfFile(f.name) }));
@@ -305,7 +319,7 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
     row.meta.pdf = p.f.name; row.meta.scan = true;
     if (extras.get(p.f)) row.meta.extraPdfs = extras.get(p.f);
     row.existing = row.existing || done.has(row.key);
-    if (p.f.folder === 'return') row.meta.review.push('PDF de entrega encontrado na pasta de devolução');
+    if (p.f.folder === 'return') { row.meta.review.push('PDF de entrega encontrado na pasta de devolução'); row.meta.pdfFolder = 'return'; }
   }
   // PDFs sem Word correspondente: só o comprovante, sem dados estruturados
   for (const p of uniquePdfs.filter((x) => !pdfDone.has(x.f))) {
@@ -314,7 +328,7 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
     if (!p.who.inPortal) review.push('Funcionário não encontrado no Portal (vínculo só pelo nome)');
     pushRow({
       key, kind: 'DELIVERY', portalUserId: p.who.id, inPortal: p.who.inPortal, employee: p.who.emp, eventDate: p.f.mtime, items: [], condition: null, note: null, parentKey: null,
-      meta: { key, pdf: p.f.name, extraPdfs: extras.get(p.f), scan: true, approxDate: true, review }, existing: done.has(key),
+      meta: { key, pdf: p.f.name, extraPdfs: extras.get(p.f), scan: true, approxDate: true, review, ...(p.f.folder === 'return' ? { pdfFolder: 'return' as const } : {}) }, existing: done.has(key),
     });
   }
   const noScanNote = 'Sem PDF assinado na pasta de entrega — conferir o papel';
@@ -350,6 +364,10 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
     });
   }
 
+  // arquivo que já é documento de algum termo antigo (inclusive depois de corrigido à mão) nunca gera termo novo
+  const citedAll = new Set([...primary, ...legacyMetas.flatMap((l) => l.extraPdfs ?? [])]);
+  for (const r of rows) if (!r.existing && [r.meta.pdf, r.meta.word].some((f) => f && citedAll.has(f))) r.existing = true;
+
   const deliveries = rows.filter((r) => r.kind === 'DELIVERY');
   const peopleKeys = new Map(rows.map((r) => [r.portalUserId, r]));
   return {
@@ -381,7 +399,7 @@ export async function importLegacy(actorName: string): Promise<PlanSummary & { c
     for (const r of rows.filter((x) => x.kind === kind && !x.existing)) {
       const parentId = r.parentKey ? ids.get(r.parentKey) ?? null : null;
       const file = r.meta.pdf ?? r.meta.word;
-      const folder: Folder = r.meta.pdf ? (r.kind === 'RETURN' ? 'return' : 'delivery') : 'word';
+      const folder: Folder = r.meta.pdf ? r.meta.pdfFolder ?? (r.kind === 'RETURN' ? 'return' : 'delivery') : 'word';
       const t = await prisma.responsibilityTerm.create({
         data: {
           kind: r.kind, status: 'SIGNED', source: 'LEGACY', parentId, portalUserId: r.portalUserId,
@@ -405,7 +423,7 @@ export async function legacyOriginal(term: { kind: string; signedMeta: unknown }
   if (!meta) return null;
   const name = format === 'pdf' ? meta.pdf : meta.word;
   if (!name) return null;
-  const folder: Folder = format === 'docx' ? 'word' : term.kind === 'RETURN' ? 'return' : 'delivery';
+  const folder: Folder = format === 'docx' ? 'word' : meta.pdfFolder ?? (term.kind === 'RETURN' ? 'return' : 'delivery');
   const body = await readLegacyFile(folder, name);
   return { body, name, type: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
 }

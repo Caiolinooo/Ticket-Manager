@@ -18,7 +18,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     } else if (b.mode !== 'portal') {
       throw new Error('Modo de assinatura inválido');
     }
-    const term = await signTerm(id, { mode: b.mode, png, ip: clientIp(request), userAgent: request.headers.get('user-agent') || undefined }, auth.user);
+    const term = await signTerm(id, { mode: b.mode, png, ip: clientIp(request), userAgent: request.headers.get('user-agent') || undefined, saveToPortal: b.saveToPortal === true }, auth.user);
     return NextResponse.json({ success: true, term });
   } catch (e) {
     return fail(e, 400);

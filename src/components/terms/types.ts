@@ -2,7 +2,7 @@ export interface Equip { itemId: string | null; equipamento: string; marca: stri
 export interface Employee { name: string; position: string; department: string; phonePersonal: string; phoneCorporate: string; emailPersonal: string; emailCorporate: string }
 export interface Condition { perfeito: boolean; defeito: boolean; defeitoTexto: string; faltando: boolean; faltandoTexto: string }
 export interface PortalState { state: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null }
-export interface LegacyMeta { word?: string; pdf?: string; extraPdfs?: string[]; scan: boolean; approxDate: boolean; review: string[] }
+export interface LegacyMeta { word?: string; pdf?: string; extraPdfs?: string[]; scan: boolean; approxDate: boolean; review: string[]; verified?: { at: string; by: string; how: string } }
 export interface TermEvent { at: string; by: string; text: string }
 
 export interface Term {

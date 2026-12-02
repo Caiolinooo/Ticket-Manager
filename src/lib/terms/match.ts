@@ -12,6 +12,8 @@ export interface Person {
   /** AAAA-MM-DD, quando o RH informou */
   dismissedAt: string | null;
   hasSignature: boolean;
+  /** conta duplicada da mesma pessoa: id da conta principal */
+  aliasOf?: string;
 }
 
 export interface LinkInfo { portalUserId: string | null; ignored: boolean }
@@ -26,7 +28,8 @@ export type PortalState = { state: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' | 'ABS
 
 /** Situação da pessoa no Portal: ausente = não há cadastro (ex.: removido depois do desligamento). */
 export function portalState(personId: string, people: Person[]): PortalState {
-  const p = people.find((x) => x.id === personId);
+  const found = people.find((x) => x.id === personId);
+  const p = found && canonical(found, people);
   return p ? { state: p.status, dismissedAt: p.dismissedAt } : { state: 'ABSENT', dismissedAt: null };
 }
 
@@ -42,7 +45,17 @@ function keysOf(p: Person): { email: string; names: string[] } {
   return { email: norm(p.email.split('@')[0]), names };
 }
 
-function pickBest(list: Person[]): Resolution | null {
+/** Conta principal da pessoa (o Portal tem contas duplicadas; ver `linkDuplicates` em portal.ts). */
+export function canonical(p: Person, people: Person[]): Person {
+  return p.aliasOf ? people.find((x) => x.id === p.aliasOf) ?? p : p;
+}
+
+export function canonicalId(id: string, people: Person[]): string {
+  return people.find((x) => x.id === id)?.aliasOf ?? id;
+}
+
+function pickBest(found: Person[], people: Person[]): Resolution | null {
+  const list = [...new Map(found.map((p) => canonical(p, people)).map((p) => [p.id, p])).values()];
   if (!list.length) return null;
   const active = list.filter((p) => p.active);
   const pool = active.length ? active : list;
@@ -58,12 +71,12 @@ export function resolveLabel(label: string, people: Person[], links: Map<string,
   if (link) {
     if (link.ignored) return { kind: 'ignored' };
     const person = people.find((p) => p.id === link.portalUserId);
-    if (person) return { kind: 'person', via: 'link', person };
+    if (person) return { kind: 'person', via: 'link', person: canonical(person, people) };
   }
 
-  const byEmail = pickBest(people.filter((p) => keysOf(p).email === key));
+  const byEmail = pickBest(people.filter((p) => keysOf(p).email === key), people);
   if (byEmail) return byEmail;
-  const byName = pickBest(people.filter((p) => keysOf(p).names.includes(key)));
+  const byName = pickBest(people.filter((p) => keysOf(p).names.includes(key)), people);
   if (byName) return byName.kind === 'person' ? { ...byName, via: 'name' } : byName;
   return { kind: 'none' };
 }
@@ -97,6 +110,7 @@ export function suggest(label: string, people: Person[], limit = 3): Person[] {
     .filter((x) => x.score >= 0.7)
     .filter((x) => lt.length < 2 || lt.every((t) => tokens(x.p.name).some((n) => n === t || n.startsWith(t) || (t.length > 3 && distance(t, n) <= 1))))
     .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((x) => x.p);
+    .map((x) => canonical(x.p, people))
+    .filter((p, i, all) => all.findIndex((x) => x.id === p.id) === i)
+    .slice(0, limit);
 }

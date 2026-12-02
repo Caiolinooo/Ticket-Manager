@@ -10,6 +10,7 @@ interface TTerm { id: string; kind: 'DELIVERY' | 'RETURN'; status: string; legac
 interface PersonTrace { personId: string; name: string; inPortal: boolean; active: boolean | null; portal: PortalState; terms: TTerm[]; current: Array<{ id: string; label: string; covered: boolean }> }
 interface EquipTrace { key: string; label: string; holder: string; inStock: boolean; terms: TTerm[]; moves: Array<{ at: string; by: string; from: string; to: string; source: string }> }
 interface OffRow { personId: string; personName: string; state: 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null; termId: string | null; label: string; hold: string; detail: string }
+interface ActivePerson { id: string; name: string; email: string; role: string; pending: boolean; sheetItems: number }
 interface Gap { id: string; label: string; holder: string; personId: string; personName: string }
 
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-[var(--acc)]';
@@ -35,8 +36,10 @@ function Line({ t, who, onOpen }: { t: TTerm; who: boolean; onOpen: (id: string)
 }
 
 export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => void; onOpenTerm: (id: string) => void; onReturn: (termId: string) => void }) {
-  const [tab, setTab] = useState<'search' | 'gaps' | 'off'>('search');
+  const [tab, setTab] = useState<'search' | 'gaps' | 'off' | 'active'>('search');
   const [off, setOff] = useState<OffRow[] | null>(null);
+  const [active, setActive] = useState<ActivePerson[] | null>(null);
+  const [drafting, setDrafting] = useState('');
   const [q, setQ] = useState('');
   const [people, setPeople] = useState<PersonTrace[]>([]);
   const [equipment, setEquipment] = useState<EquipTrace[]>([]);
@@ -63,9 +66,20 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
     api('/api/terms/trace?offboarding=1').then((r) => setOff(r.rows)).catch((e) => setError(e.message));
   }, [tab, off]);
 
+  useEffect(() => {
+    if (tab !== 'active' || active) return;
+    api('/api/terms/trace?active=1').then((r) => setActive(r.people)).catch((e) => setError(e.message));
+  }, [tab, active]);
+
+  const draftNow = async () => {
+    setDrafting('Gerando…');
+    try { const r = await api('/api/terms/trace?draftDismissed=1', { method: 'POST', body: '{}' }); setDrafting(r.created ? `${r.created} rascunho(s) de devolução criado(s) — veja em Rascunhos.` : 'Nenhum rascunho novo: todos já têm devolução em aberto ou não estão mais com a pessoa.'); }
+    catch (e) { setDrafting((e as Error).message); }
+  };
+
   const offByPerson = (off ?? []).reduce<Record<string, OffRow[]>>((m, r) => { (m[r.personId] ??= []).push(r); return m; }, {});
   const HOLD_NOTE: Record<string, { label: string; tone: string }> = {
-    CURRENT: { label: 'Ainda com a pessoa (planilha)', tone: '#fb7185' }, SHEET_ONLY: { label: 'Planilha mostra com a pessoa, sem termo', tone: '#fb7185' },
+    CURRENT: { label: 'Ainda com a pessoa (planilha)', tone: '#fb7185' }, SHEET_ONLY: { label: 'Planilha mostra com a pessoa, sem termo', tone: '#fb7185' }, SHEET_STALE: { label: 'Devolvido — planilha desatualizada', tone: '#38bdf8' },
     MOVED: { label: 'Sem devolução registrada', tone: '#fbbf24' }, IN_STOCK: { label: 'Voltou ao estoque sem termo de devolução', tone: '#38bdf8' }, NOT_IN_STOCK: { label: 'Fora do estoque atual', tone: '#94a3b8' },
   };
   const searched = q.trim().length >= 2;
@@ -82,9 +96,9 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
           <button type="button" onClick={onClose} aria-label="Fechar" className="text-slate-400 hover:text-slate-200"><X className="h-5 w-5" /></button>
         </div>
         <div className="flex gap-1.5 border-b border-[#243049] px-4 pt-3">
-          {([['search', 'Buscar'], ['off', 'Desligados com equipamento'], ['gaps', 'Em uso sem termo']] as const).map(([k, l]) => (
+          {([['search', 'Buscar'], ['off', 'Desligados com equipamento'], ['gaps', 'Em uso sem termo'], ['active', 'Ativos sem termo']] as const).map(([k, l]) => (
             <button key={k} type="button" aria-pressed={tab === k} onClick={() => setTab(k)} className={`rounded-t-lg border-b-2 px-3 pb-2 text-sm transition ${tab === k ? 'border-[var(--acc)] text-slate-50' : 'border-transparent text-slate-500 hover:text-slate-200'}`}>
-              {l}{k === 'gaps' && gaps ? <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">{gaps.length}</span> : null}{k === 'off' && off ? <span className="ml-1.5 rounded-full bg-rose-400 px-1.5 text-[10px] font-bold text-slate-950">{off.length}</span> : null}
+              {l}{k === 'gaps' && gaps ? <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">{gaps.length}</span> : null}{k === 'off' && off ? <span className="ml-1.5 rounded-full bg-rose-400 px-1.5 text-[10px] font-bold text-slate-950">{off.length}</span> : null}{k === 'active' && active ? <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">{active.length}</span> : null}
             </button>
           ))}
         </div>
@@ -142,7 +156,8 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
               : !off.length ? <p className="py-8 text-center text-sm text-slate-300">Nenhum equipamento consta com pessoas desligadas ou desativadas.</p>
                 : (
                   <>
-                    <p className="mb-3 text-xs text-slate-400">Pessoas <b>desligadas</b> (situação do RH no Portal), <b>desativadas</b> ou fora do Portal que ainda aparecem com equipamento, na planilha de hoje ou num termo de entrega assinado sem devolução. Os mais urgentes (ainda com a pessoa) vêm primeiro.</p>
+                    <p className="mb-3 text-xs text-slate-400">Pessoas <b>desligadas</b> (situação do RH no Portal), <b>desativadas</b> ou fora do Portal que ainda aparecem com equipamento, na planilha de hoje ou num termo de entrega assinado sem devolução. Os mais urgentes (ainda com a pessoa) vêm primeiro. O sistema cria sozinho, de hora em hora, o rascunho de devolução quando o RH marca o desligamento e a planilha ainda mostra o equipamento com a pessoa.</p>
+                    <div className="mb-3 flex flex-wrap items-center gap-2"><button type="button" onClick={draftNow} className="rounded-lg border border-[var(--acc)]/50 px-3 py-1.5 text-xs text-[var(--acc)] hover:bg-[var(--acc)]/10">Gerar rascunhos de devolução agora</button>{drafting && <span role="status" className="text-xs text-slate-400">{drafting}</span>}</div>
                     <ul className="space-y-3">
                       {Object.values(offByPerson).map((list) => (
                         <li key={list[0].personId} className="rounded-xl border border-[#243049] bg-[#131b2e] p-3">
@@ -155,6 +170,27 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
                               </li>
                             ))}
                           </ul>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )
+          )}
+
+          {tab === 'active' && (
+            !active ? <p className="py-8 text-center text-sm text-slate-500">Cruzando Portal e termos…</p>
+              : !active.length ? <p className="py-8 text-center text-sm text-slate-300">Todos os colaboradores ativos têm termo assinado.</p>
+                : (
+                  <>
+                    <p className="mb-3 text-xs text-slate-400">Pelo PR-TI-01, todo colaborador assina o Termo de Responsabilidade (AN-TI-002) no ato da admissão, presencial ou eletronicamente. Estes estão ativos no Portal e ainda não têm termo de entrega assinado — primeiro os que já têm equipamento na planilha. Use <b>Novo termo</b>.</p>
+                    <ul className="divide-y divide-[#243049] rounded-xl border border-[#243049] bg-[#131b2e]">
+                      {active.map((p) => (
+                        <li key={p.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                          <span className="min-w-0"><b className="text-sm text-slate-100">{p.name}</b><span className="block text-slate-500">{p.role || p.email}</span></span>
+                          <span className="flex flex-wrap gap-1.5">
+                            {p.sheetItems > 0 && <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-amber-300">{p.sheetItems} equipamento(s) na planilha</span>}
+                            {p.pending && <span className="rounded-full border border-sky-400/40 px-2 py-0.5 text-sky-300">termo em andamento</span>}
+                          </span>
                         </li>
                       ))}
                     </ul>

@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/db';
-import { distance, norm, portalState, resolveLabel, tokens, type Person, type PortalState } from './match';
+import { canonicalId, distance, norm, portalState, resolveLabel, tokens, type Person, type PortalState } from './match';
 import { listPeople } from './portal';
 import { loadLinks, type TermItem } from './service';
 import { namesCompatible, sameKind } from './equip-match';
@@ -42,6 +42,7 @@ async function load() {
     listPeople(), loadLinks(),
   ]);
   const rows = terms as unknown as Row[];
+  for (const r of rows) r.portalUserId = canonicalId(r.portalUserId, people); // conta duplicada → conta principal
   const invs: Inv[] = inv.map((r) => ({ ...r, data: (r.data ?? {}) as Record<string, string> }));
   const bySerial = new Map<string, Inv[]>();
   const add = (k: string, r: Inv) => { if (!usable(k)) return; const key = norm(k); const l = bySerial.get(key) ?? []; if (!l.includes(r)) l.push(r); bySerial.set(key, l); };
@@ -86,8 +87,12 @@ export function statusOf(term: Row, it: TermItem, c: Ctx): ItemStatus {
   const invItemId = inv?.id ?? null;
   const t0 = term.eventDate.getTime();
 
-  const ret = c.rows.find((r) => r.kind === 'RETURN' && r.parentId === term.id && r.items.some((x) => { const k = equipKey(x, c); return k && k === key; }));
+  const ret = c.rows.find((r) => r.kind === 'RETURN' && r.status === 'SIGNED' && r.parentId === term.id && r.items.some((x) => { const k = equipKey(x, c); return k && k === key; }));
   if (ret) return { state: 'RETURNED', label: 'Devolvido', detail: `Devolução registrada em ${fmtDay(ret.eventDate)}`, invItemId };
+
+  // a mesma pessoa recebeu o mesmo equipamento num termo posterior: este termo foi renovado, o posterior é que vale
+  const renewed = key ? c.rows.find((r) => r.kind === 'DELIVERY' && r.status === 'SIGNED' && r.id !== term.id && r.portalUserId === term.portalUserId && r.eventDate.getTime() > t0 && r.items.some((x) => equipKey(x, c) === key)) : null;
+  if (renewed) return { state: 'PASSED', label: 'Renovado em termo posterior', detail: `Consta também na entrega de ${fmtDay(renewed.eventDate)}`, invItemId };
 
   if (inv && holderIs(inv.assignedTo, term.portalUserId, term.employee.name, c)) return { state: 'CURRENT', label: 'Com a pessoa hoje', detail: `A planilha mostra o equipamento com ${inv.assignedTo}`, invItemId };
 
@@ -207,10 +212,10 @@ export async function coverageGaps(): Promise<Array<{ id: string; label: string;
 
 export interface OffboardRow {
   personId: string; personName: string; state: 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null;
-  termId: string | null; label: string; hold: HoldState | 'SHEET_ONLY'; detail: string;
+  termId: string | null; itemIndex: number | null; label: string; hold: HoldState | 'SHEET_ONLY' | 'SHEET_STALE'; detail: string;
 }
 
-const URGENCY: Record<OffboardRow['hold'], number> = { CURRENT: 0, SHEET_ONLY: 1, MOVED: 2, IN_STOCK: 3, NOT_IN_STOCK: 4, PASSED: 5, RETURNED: 6 };
+const URGENCY: Record<OffboardRow['hold'], number> = { CURRENT: 0, SHEET_ONLY: 1, SHEET_STALE: 2, MOVED: 3, IN_STOCK: 4, NOT_IN_STOCK: 5, PASSED: 6, RETURNED: 7 };
 
 /**
  * Pessoas desligadas (RH do Portal), desativadas ou que não constam mais no Portal e que ainda aparecem com
@@ -227,12 +232,12 @@ export async function offboarding(): Promise<OffboardRow[]> {
     if (r.kind !== 'DELIVERY' || r.status !== 'SIGNED') continue;
     const ps = portalState(r.portalUserId, c.people);
     if (ps.state === 'ACTIVE') continue;
-    for (const it of r.items) {
+    for (const [itemIndex, it] of r.items.entries()) {
       const st = statusOf(r, it, c);
       if (st.state === 'RETURNED' || st.state === 'PASSED') continue;
       if (ps.state === 'ABSENT' && st.state !== 'CURRENT') continue;
       if (st.invItemId) covered.add(`${r.portalUserId}|${st.invItemId}`);
-      out.push({ personId: r.portalUserId, personName: r.employee.name, state: ps.state, dismissedAt: ps.dismissedAt, termId: r.id, label: itemText(it), hold: st.state, detail: st.detail });
+      out.push({ personId: r.portalUserId, personName: r.employee.name, state: ps.state, dismissedAt: ps.dismissedAt, termId: r.id, itemIndex, label: itemText(it), hold: st.state, detail: st.detail });
     }
   }
 
@@ -242,7 +247,11 @@ export async function offboarding(): Promise<OffboardRow[]> {
     const res = resolveLabel(i.assignedTo, c.people, c.links);
     if (res.kind !== 'person' || res.person.status === 'ACTIVE') continue;
     if (covered.has(`${res.person.id}|${i.id}`)) continue;
-    out.push({ personId: res.person.id, personName: res.person.name, state: res.person.status, dismissedAt: res.person.dismissedAt, termId: null, label: invLabel(i), hold: 'SHEET_ONLY', detail: `A planilha mostra o equipamento com ${i.assignedTo}, sem termo de entrega no sistema` });
+    // já devolvido por termo assinado, mas a planilha não foi atualizada?
+    const ret = c.rows.find((r) => r.kind === 'RETURN' && r.status === 'SIGNED' && r.portalUserId === res.person.id && r.items.some((x) => invOf(x, c)?.id === i.id));
+    const base = { personId: res.person.id, personName: res.person.name, state: res.person.status, dismissedAt: res.person.dismissedAt, termId: null, itemIndex: null, label: invLabel(i) } as const;
+    if (ret) out.push({ ...base, hold: 'SHEET_STALE', detail: `Devolução assinada em ${fmtDay(ret.signedAt ?? ret.eventDate)}, mas a planilha ainda mostra com ${i.assignedTo} — atualize o "Usuário" na planilha` });
+    else out.push({ ...base, hold: 'SHEET_ONLY', detail: `A planilha mostra o equipamento com ${i.assignedTo}, sem termo de entrega no sistema` });
   }
 
   return out.sort((a, b) => URGENCY[a.hold] - URGENCY[b.hold] || (a.dismissedAt ?? '9').localeCompare(b.dismissedAt ?? '9') || a.personName.localeCompare(b.personName, 'pt-BR'));

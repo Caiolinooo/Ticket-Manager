@@ -257,4 +257,8 @@ export function startInventoryWatcher() {
   };
   g.__invWatcher = setInterval(tick, every);
   void tick();
+  // procedimento de desligamento: rascunho de devolução para quem o RH marcou como desligado (de hora em hora)
+  const dismissals = () => import('@/lib/terms/procedure').then((m) => m.draftReturnsForDismissed()).then((n) => { if (n) console.log(`[termos] ${n} rascunho(s) de devolução por desligamento`); }).catch((e) => console.error('[termos] desligamentos:', (e as Error).message));
+  setTimeout(dismissals, 60_000);
+  setInterval(dismissals, 3_600_000);
 }

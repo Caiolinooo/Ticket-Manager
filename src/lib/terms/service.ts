@@ -9,8 +9,8 @@ import { kindOf } from '@/components/inventory/tags';
 import { putFileUnique } from '@/lib/inventory/smb';
 import { renderTermDocx, type Condition, type EmployeeSnap, type Equip, type TermDoc } from './docx';
 import { docxToPdf } from './pdf';
-import { norm, portalState, resolveLabel, type LinkInfo, type Person, type PortalState, type Resolution } from './match';
-import { fetchPortalSignature, findPersonByEmail, getPerson, listPeople } from './portal';
+import { canonicalId, norm, portalState, resolveLabel, type LinkInfo, type Person, type PortalState, type Resolution } from './match';
+import { fetchPortalSignature, findPersonByEmail, getPerson, listPeople, savePortalSignature } from './portal';
 
 export type TermKind = 'DELIVERY' | 'RETURN';
 export type TermStatus = 'DRAFT' | 'PENDING' | 'SIGNED' | 'CANCELED';
@@ -78,24 +78,29 @@ export async function getTermRow(id: string) {
 
 export async function listTerms(filter: { status?: string; kind?: string; personId?: string; excludeDraft?: boolean }): Promise<Array<TermView & { person: PortalState }>> {
   const people = await listPeople();
+  const pid = filter.personId ? canonicalId(filter.personId, people) : '';
+  const ids = pid ? [pid, ...people.filter((p) => p.aliasOf === pid).map((p) => p.id)] : [];
   const rows = await prisma.responsibilityTerm.findMany({
     where: {
       ...(filter.status ? { status: filter.status } : filter.excludeDraft ? { status: { in: ['PENDING', 'SIGNED'] } } : {}),
       ...(filter.kind ? { kind: filter.kind } : {}),
-      ...(filter.personId ? { portalUserId: filter.personId } : {}),
+      ...(filter.personId ? { portalUserId: { in: ids } } : {}),
     },
     omit: NO_PNG,
     orderBy: [{ eventDate: 'desc' }, { createdAt: 'desc' }],
     take: 500,
   });
-  return rows.map((r) => ({ ...toView(r), person: portalState(r.portalUserId, people) }));
+  // termos gravados com uma conta duplicada aparecem na conta principal da pessoa
+  return rows.map((r) => ({ ...toView(r), portalUserId: canonicalId(r.portalUserId, people), person: portalState(r.portalUserId, people) }));
 }
 
 /** O usuário logado é o funcionário dono do termo? (pelo cadastro do Portal, nunca pelo e-mail digitado no termo) */
 export async function isOwner(user: SessionUser, term: Pick<ResponsibilityTerm, 'portalUserId'>): Promise<boolean> {
-  if (user.portalUserId && user.portalUserId === term.portalUserId) return true;
+  const people = await listPeople();
+  const owner = canonicalId(term.portalUserId, people);
+  if (user.portalUserId && canonicalId(user.portalUserId, people) === owner) return true;
   const p = await findPersonByEmail(user.email);
-  return !!p && p.id === term.portalUserId;
+  return !!p && p.id === owner;
 }
 
 async function log(id: string, by: string, text: string, extra: Prisma.ResponsibilityTermUpdateInput = {}) {
@@ -298,7 +303,7 @@ function contentHash(t: Pick<ResponsibilityTerm, 'id' | 'kind' | 'employee' | 'i
   return sha(JSON.stringify({ id: t.id, kind: t.kind, employee: t.employee, items: t.items, condition: t.condition, eventDate: new Date(t.eventDate).toISOString(), note: t.note }) + sha(png));
 }
 
-export interface SignInput { mode: 'draw' | 'portal'; png?: Buffer; ip?: string; userAgent?: string }
+export interface SignInput { mode: 'draw' | 'portal'; png?: Buffer; ip?: string; userAgent?: string; /** o funcionário pediu para guardar a assinatura desenhada no Portal */ saveToPortal?: boolean }
 
 export async function signTerm(id: string, input: SignInput, signer: SessionUser) {
   const t = await getTermRow(id);
@@ -327,6 +332,10 @@ export async function signTerm(id: string, input: SignInput, signer: SessionUser
     status: 'SIGNED', signaturePng: new Uint8Array(png), signedAt: new Date(), signedVia: via, contentHash: hash,
     signedMeta: json({ ip: input.ip ?? null, userAgent: (input.userAgent ?? '').slice(0, 200), signerEmail: signer.email, assistedBy: via === 'ASSISTED' ? signer.name : null }),
   });
+  if (input.saveToPortal && via === 'DRAW' && owner) {
+    const saved = await savePortalSignature(canonicalId(t.portalUserId, await listPeople()), png).catch(() => false);
+    await log(id, signer.name, saved ? 'Assinatura desenhada salva como assinatura do funcionário no Portal (a pedido dele)' : 'Assinatura não foi salva no Portal (já existe uma cadastrada ou o Portal não respondeu)');
+  }
   void archiveToSmb(id); // cópia em PDF na pasta de rede; não bloqueia nem derruba a assinatura
   return toView(await getTermRow(id));
 }

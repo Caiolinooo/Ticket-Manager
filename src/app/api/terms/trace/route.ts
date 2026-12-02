@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { fail, requireOperator } from '@/lib/inventory/http';
+import { activeWithoutTerm, draftReturnsForDismissed } from '@/lib/terms/procedure';
 import { coverageGaps, offboarding, searchTrace, termStatuses } from '@/lib/terms/trace';
 
 export const dynamic = 'force-dynamic';
@@ -16,10 +17,23 @@ export async function GET(request: Request) {
   try {
     const q = new URL(request.url).searchParams;
     if (q.get('termId')) return NextResponse.json({ success: true, statuses: await termStatuses(q.get('termId')!) });
+    if (q.get('active')) return NextResponse.json({ success: true, people: await activeWithoutTerm() });
     if (q.get('offboarding')) return NextResponse.json({ success: true, rows: await offboarding() });
     if (q.get('gaps')) return NextResponse.json({ success: true, gaps: await coverageGaps() });
     return NextResponse.json({ success: true, ...(await searchTrace(q.get('q') || '')) });
   } catch (e) {
     return fail(e);
+  }
+}
+
+/** POST ?draftDismissed=1 — cria agora os rascunhos de devolução de quem foi desligado (também roda de hora em hora). */
+export async function POST(request: Request) {
+  const auth = await requireOperator();
+  if (auth instanceof NextResponse) return auth;
+  try {
+    if (!new URL(request.url).searchParams.get('draftDismissed')) throw new Error('Ação inválida');
+    return NextResponse.json({ success: true, created: await draftReturnsForDismissed(auth.user.name) });
+  } catch (e) {
+    return fail(e, 400);
   }
 }

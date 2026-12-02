@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, DatabaseBackup, FilePlus2, FileSignature, Link2, Route, Search } from 'lucide-react';
+import { AlertTriangle, BookOpen, DatabaseBackup, FilePlus2, FileSignature, Link2, Route, Search } from 'lucide-react';
+import { ProcedureDialog } from './terms/procedure-dialog';
 import { GroupedTerms } from './terms/grouped-terms';
 import { LegacyDialog } from './terms/legacy-dialog';
 import { PersonBadge } from './terms/person-badge';
@@ -27,6 +28,7 @@ export function TermsDashboard() {
   const [creating, setCreating] = useState(false);
   const [returning, setReturning] = useState<Term | null>(null);
   const [tracing, setTracing] = useState(false);
+  const [helping, setHelping] = useState(false);
   const [importing, setImporting] = useState(false);
   const [view, setView] = useState<'LIST' | 'PERSON'>('LIST');
   const [who, setWho] = useState<'ALL' | 'OFF' | 'ABSENT' | 'ACTIVE'>('ALL');
@@ -71,6 +73,7 @@ export function TermsDashboard() {
           <p className="mt-1 text-xs text-slate-400">Entrega e devolução de equipamentos (AN-TI-002), preenchidos com os dados do Portal e do estoque.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button onClick={() => setHelping(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><BookOpen className="h-3.5 w-3.5" /> Como funciona</button>
           <button onClick={() => setTracing(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><Route className="h-3.5 w-3.5" /> Rastrear
             {offCount > 0 && <span title="Equipamentos ainda com pessoas desligadas" className="rounded-full bg-rose-400 px-1.5 text-[10px] font-bold text-slate-950">{offCount}</span>}</button>
           {admin && <button onClick={() => setImporting(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><DatabaseBackup className="h-3.5 w-3.5" /> Importar termos antigos</button>}
@@ -118,7 +121,7 @@ export function TermsDashboard() {
           <p className="mt-1 text-xs text-slate-500">{terms.length ? '' : 'Quando um equipamento for atribuído a um funcionário no estoque, o rascunho aparece aqui. Você também pode criar um à mão.'}</p>
         </div>
       ) : view === 'PERSON' ? (
-        <GroupedTerms terms={visible} onOpen={setOpenId} />
+        <GroupedTerms terms={visible} all={terms} onOpen={setOpenId} />
       ) : (
         <ul className="grid gap-2.5 md:grid-cols-2">
           {visible.map((t) => {
@@ -149,10 +152,11 @@ export function TermsDashboard() {
         </ul>
       )}
 
-      {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
+      {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} related={terms} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
       {signing && <SignDialog term={signing} owner={false} portalSignature={false} onClose={() => setSigning(null)} onSigned={(t) => { replace(t); setSigning(null); void load(); }} />}
       {(creating || returning) && <NewTermDialog terms={terms} preset={returning} onClose={() => { setCreating(false); setReturning(null); }} onCreated={(t) => { replace(t); setCreating(false); setReturning(null); setOpenId(t.id); }} />}
       {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} onReturn={(id) => { const t = terms.find((x) => x.id === id); if (t) { setTracing(false); setReturning(t); } }} />}
+      {helping && <ProcedureDialog onClose={() => setHelping(false)} />}
       {importing && <LegacyDialog onClose={() => setImporting(false)} onImported={() => void load()} />}
       {linking && <LinksDialog onClose={() => setLinking(false)} onChanged={() => void load()} />}
     </div>

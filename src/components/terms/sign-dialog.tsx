@@ -15,6 +15,7 @@ export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: 
   const [mode, setMode] = useState<'portal' | 'draw'>(owner && portalSignature ? 'portal' : 'draw');
   const [png, setPng] = useState<string | null>(null);
   const [agree, setAgree] = useState(false);
+  const [savePortal, setSavePortal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -22,7 +23,7 @@ export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: 
   const submit = async () => {
     setBusy(true); setError('');
     try {
-      const res = await api(`/api/terms/${term.id}/sign`, { method: 'POST', body: JSON.stringify({ mode, png }) });
+      const res = await api(`/api/terms/${term.id}/sign`, { method: 'POST', body: JSON.stringify({ mode, png, saveToPortal: owner && !portalSignature && mode === 'draw' && savePortal }) });
       onSigned(res.term);
     } catch (e) {
       setError((e as Error).message);
@@ -57,6 +58,10 @@ export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: 
 
         {mode === 'draw' ? <SignaturePad onChange={setPng} /> : (
           <p className="rounded-xl border border-[#243049] bg-[#0f1627] p-3 text-sm text-slate-300"><ShieldCheck className="mr-1.5 inline h-4 w-4 text-emerald-400" />Vamos usar a assinatura que você cadastrou no Portal.</p>
+        )}
+        {owner && !portalSignature && mode === 'draw' && (
+          <label className="mt-2 flex items-start gap-2 text-xs text-slate-400"><input type="checkbox" checked={savePortal} onChange={(e) => setSavePortal(e.target.checked)} className="mt-0.5 accent-[var(--acc)]" />
+            <span>Salvar também como <b className="text-slate-300">minha assinatura no Portal</b>, para usar em outros documentos (só vale se eu ainda não tiver uma cadastrada).</span></label>
         )}
         {!owner && <p className="mt-2 text-xs text-amber-300">O funcionário assina na tela deste dispositivo. Fica registrado que a coleta foi feita pelo TI.</p>}
 

@@ -12,13 +12,21 @@ const EMP_FIELDS: [keyof Employee, string][] = [
 ];
 const EMPTY_COND: Condition = { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' };
 
-export function TermDrawer({ term, admin, onClose, onChanged, onSign, onReturn }: {
-  term: Term; admin: boolean; onClose: () => void; onChanged: (t: Term) => void; onSign: (t: Term) => void; onReturn: (t: Term) => void;
+export function TermDrawer({ term, admin, related = [], onClose, onChanged, onSign, onReturn }: {
+  term: Term; admin: boolean; related?: Term[]; onClose: () => void; onChanged: (t: Term) => void; onSign: (t: Term) => void; onReturn: (t: Term) => void;
 }) {
   const open = term.status === 'DRAFT' || term.status === 'PENDING';
   const legacy = legacyOf(term);
   const editable = open || (!!legacy && admin && term.status === 'SIGNED'); // o admin corrige dados de termos antigos importados
   const [statuses, setStatuses] = useState<Array<ItemStatus | null>>([]);
+  // guarda: 5 anos após a devolução ou o desligamento (FR-GQ-SGQ-033)
+  const plus5 = (d: string) => { const x = new Date(d); x.setFullYear(x.getFullYear() + 5); return x.toLocaleDateString('pt-BR'); };
+  const lastReturn = related.filter((t) => t.kind === 'RETURN' && t.parentId === term.id && t.status === 'SIGNED').map((t) => t.signedAt ?? t.eventDate).sort().at(-1);
+  const retention = term.status !== 'SIGNED' ? null
+    : term.kind === 'RETURN' ? `Guardar até ${plus5(term.signedAt ?? term.eventDate)} (5 anos após a devolução)`
+      : lastReturn ? `Guardar até ${plus5(lastReturn)} (5 anos após a devolução)`
+        : term.person?.state === 'DISMISSED' && term.person.dismissedAt ? `Guardar até ${plus5(`${term.person.dismissedAt}T12:00:00`)} (5 anos após o desligamento)`
+          : 'Guardar enquanto estiver vigente e por 5 anos após a devolução';
   const [employee, setEmployee] = useState<Employee>(term.employee);
   const [items, setItems] = useState<Equip[]>(term.items);
   const [cond, setCond] = useState<Condition>(term.condition ?? EMPTY_COND);
@@ -73,6 +81,7 @@ export function TermDrawer({ term, admin, onClose, onChanged, onSign, onReturn }
               <span className="rounded-full border border-[#2b3957] px-2 py-0.5 text-slate-300">{KIND_LABEL[term.kind]}</span>
               {term.source === 'AUTO' && <span className="rounded-full border border-[#2b3957] px-2 py-0.5 text-slate-400">Criado automaticamente</span>}
               {legacy && <span className="rounded-full border border-violet-400/40 bg-violet-400/10 px-2 py-0.5 text-violet-300">Termo antigo · em papel</span>}
+              {legacy?.verified && <span title={`${legacy.verified.how} — ${legacy.verified.by}, ${new Date(legacy.verified.at).toLocaleDateString('pt-BR')}`} className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2 py-0.5 text-emerald-300">Conferido com o original</span>}
             </div>
             <h3 className="flex flex-wrap items-center gap-2 text-lg font-semibold text-slate-100"><span className="truncate">{term.employee.name}</span><PersonBadge person={term.person} /></h3>
             <p className="text-xs text-slate-500">{legacy ? `Importado do arquivo em ${fmt(term.createdAt)}` : `Criado ${fmt(term.createdAt)}${term.createdByName ? ` por ${term.createdByName}` : ''}`}</p>
@@ -168,6 +177,7 @@ export function TermDrawer({ term, admin, onClose, onChanged, onSign, onReturn }
               )}
             </div>
             {editable && !legacy && <p className="mt-1.5 text-xs text-slate-500">Salve as alterações antes de exportar para sair com os dados atuais.</p>}
+            {retention && <p className="mt-2 text-xs text-slate-500">Arquivo: {retention}.</p>}
             {legacy && term.signedAt && <p className="mt-2 text-xs text-slate-400">Assinado em papel em {new Date(term.signedAt).toLocaleDateString('pt-BR')}{legacy.approxDate ? ' (data aproximada)' : ''}{legacy.extraPdfs?.length ? ` · ${legacy.extraPdfs.length} cópia(s) idêntica(s) na pasta` : ''}</p>}
             {!legacy && term.status === 'SIGNED' && term.signedAt && (
               <p className="mt-2 text-xs text-slate-400">Assinado em {fmt(term.signedAt)} · {term.signedVia === 'PORTAL' ? 'assinatura do Portal' : term.signedVia === 'ASSISTED' ? 'coletada pelo TI' : 'desenhada na tela'} · código <span className="font-mono">{term.contentHash?.slice(0, 8).toUpperCase()}</span>

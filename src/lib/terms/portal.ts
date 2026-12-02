@@ -1,5 +1,6 @@
 import { Pool } from 'pg';
-import type { Person } from './match';
+import { namesCompatible } from './equip-match';
+import { canonical, tokens, type Person } from './match';
 
 /** Leitura (somente) do cadastro de funcionários do Portal: public.users_unified. */
 
@@ -43,21 +44,59 @@ async function query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
 
 let cache: { at: number; people: Person[] } | null = null;
 
-/** Todos os cadastros (cache de 60 s — são poucas centenas). */
+const PERSONAL_MAIL = /@(gmail|hotmail|outlook|live|yahoo|icloud|bol|uol|terra)\./i;
+
+/**
+ * O Portal tem contas duplicadas da mesma pessoa: a corporativa ("Cristina Beghelli", @groupabz.com) e o cadastro
+ * do RH com nome completo e e-mail pessoal — às vezes desativado, o que fazia a pessoa aparecer como "desativada".
+ * Contas com nomes compatíveis viram uma só (a ativa/corporativa é a principal). Só junta quando todos os nomes do
+ * grupo são compatíveis entre si ("Ana Silva" e "Ana Costa" nunca se juntam via "Ana Silva Costa") e nunca junta
+ * quem o RH marcou como desligado.
+ */
+function linkDuplicates(people: Person[]): Person[] {
+  const words = (n: string) => tokens(n).filter((t) => t.length > 1 && !['de', 'da', 'do', 'dos', 'das'].includes(t)).length;
+  const pool = people.filter((p) => p.status !== 'DISMISSED' && words(p.name) >= 2);
+  const parent = new Map(pool.map((p) => [p.id, p.id]));
+  const root = (id: string): string => (parent.get(id) === id ? id : root(parent.get(id)!));
+  for (let i = 0; i < pool.length; i++) for (let j = i + 1; j < pool.length; j++) {
+    if (namesCompatible(pool[i].name, pool[j].name)) parent.set(root(pool[i].id), root(pool[j].id));
+  }
+  const groups = new Map<string, Person[]>();
+  for (const p of pool) groups.set(root(p.id), [...(groups.get(root(p.id)) ?? []), p]);
+  const rank = (p: Person) => (p.status === 'ACTIVE' ? 4 : 0) + (PERSONAL_MAIL.test(p.email) ? 0 : 2) + (p.position ? 1 : 0);
+  for (const g of groups.values()) {
+    if (g.length < 2 || !g.every((a, i) => g.slice(i + 1).every((b) => namesCompatible(a.name, b.name)))) continue;
+    const main = [...g].sort((a, b) => rank(b) - rank(a))[0];
+    for (const p of g) if (p !== main) {
+      p.aliasOf = main.id;
+      main.position ||= p.position; main.department ||= p.department; main.phone ||= p.phone;
+    }
+  }
+  return people;
+}
+
+/** Todos os cadastros (cache de 60 s — são poucas centenas). Contas duplicadas trazem `aliasOf`. */
 export async function listPeople(force = false): Promise<Person[]> {
   if (!force && cache && Date.now() - cache.at < 60_000) return cache.people;
   const rows = await query<Row>(`SELECT ${COLUMNS} FROM public.users_unified WHERE email IS NOT NULL AND TRIM(email) <> ''`);
-  cache = { at: Date.now(), people: rows.map(toPerson).filter((p) => p.name) };
+  cache = { at: Date.now(), people: linkDuplicates(rows.map(toPerson).filter((p) => p.name)) };
   return cache.people;
 }
 
+const main = (p: Person | undefined, people: Person[]) => (p ? canonical(p, people) : null);
+
 export async function getPerson(id: string): Promise<Person | null> {
-  return (await listPeople()).find((p) => p.id === id) ?? (await listPeople(true)).find((p) => p.id === id) ?? null;
+  const people = await listPeople();
+  const hit = people.find((p) => p.id === id);
+  if (hit) return main(hit, people);
+  const fresh = await listPeople(true);
+  return main(fresh.find((p) => p.id === id), fresh);
 }
 
 export async function findPersonByEmail(email: string): Promise<Person | null> {
   const e = email.trim().toLowerCase();
-  return (await listPeople()).find((p) => p.email === e) ?? null;
+  const people = await listPeople();
+  return main(people.find((p) => p.email === e), people);
 }
 
 /** Baixa a assinatura cadastrada no Portal (bucket privado; exige a chave de serviço no servidor). */
@@ -77,3 +116,24 @@ export async function fetchPortalSignature(personId: string): Promise<Buffer | n
 }
 
 export const portalSignatureEnabled = () => !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+/**
+ * Grava a assinatura desenhada pelo próprio funcionário como assinatura dele no Portal — só com o consentimento dele
+ * (marcado na hora de assinar) e só se ele ainda não tiver uma: nunca sobrescreve. Mesma convenção do Portal:
+ * arquivo `{id}.png` no bucket privado `user-signatures` e `signature_url` = caminho.
+ */
+export async function savePortalSignature(personId: string, png: Buffer): Promise<boolean> {
+  const base = process.env.SUPABASE_URL, key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!base || !key || !/^[0-9a-f-]{36}$/i.test(personId)) return false;
+  const cur = await query<{ signature_url: string | null }>('SELECT signature_url FROM public.users_unified WHERE id = $1', [personId]);
+  if (!cur.length || str(cur[0].signature_url)) return false;
+  const path = `${personId}.png`;
+  const up = await fetch(`${base}/storage/v1/object/user-signatures/${path}`, {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, apikey: key, 'Content-Type': 'image/png', 'x-upsert': 'false' }, body: new Uint8Array(png),
+  });
+  if (!up.ok) return false;
+  const res = await query<{ id: string }>(
+    "UPDATE public.users_unified SET signature_url = $2, signature_registered_at = NOW() WHERE id = $1 AND COALESCE(TRIM(signature_url), '') = '' RETURNING id", [personId, path]);
+  cache = null;
+  return res.length === 1;
+}
