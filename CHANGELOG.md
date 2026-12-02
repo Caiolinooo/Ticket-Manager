@@ -5,6 +5,14 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.1] - 2026-12-02
+
+### Added
+- **Leitura (OCR) por IA local dos termos antigos escaneados**, feita uma única vez com o modelo de visão que já roda na VM (nada sai do servidor): `src/lib/terms/legacy-ocr.ts`. Nas **devoluções** preenche condições, defeitos e peças faltando escritos à mão; nas **11 entregas que só tinham o PDF** transcreve equipamentos, número de série (ligado ao estoque) e data. A data manuscrita só é aceita se for posterior à entrega e não depois da data do arquivo; fora disso mantém a data do arquivo. Tudo fica marcado "Lido por IA — conferir com o original" e o histórico do termo registra a leitura. Duas devoluções (Aislan, Caio) não tinham texto legível e ficaram como estavam.
+
+### Changed
+- `package.json` → **1.7.1**.
+
 ## [1.7.0] - 2026-12-02
 
 ### Added
