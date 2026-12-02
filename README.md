@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.4.0  
+**Versão:** 1.5.0  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -141,6 +141,9 @@ Aba **Estoque TI** do painel Admin. Cada linha das abas da planilha SMB (`invent
 - **TECHNICIAN**: a alteração fica **pendente**; o admin **aprova, nega ou sobrescreve**.
 - **Histórico**: quem alterou, antes/depois e quem decidiu (inclui edições feitas direto na planilha); o admin pode **reverter**.
 - Requisitos: `smbclient` instalado no servidor (`apt install smbclient`), variáveis `SMB_*` e a migration `prisma/migrations/20261201_inventory/migration.sql` aplicada.
+- **Tags automáticas e alertas** (sem responsável, sem serial, Windows 10, serial/asset repetido…), faixa "Precisa de atenção" e painel de detalhes por item.
+- **Personalizar**: cor, cartões/tabela, colunas, alertas, tags por regra e destaques — salvos no navegador de cada usuário.
+- A gravação altera só a aba editada (comentários e Tabelas do Excel são preservados); excluir esvazia a linha e um novo item reaproveita a primeira linha vazia.
 - Evite deixar a planilha aberta no Excel durante a gravação.
 
 ---
@@ -328,7 +331,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.4.0**)
-- Tags Git: `v1.4.0`, …
+- Semântico em `package.json` (atual: **1.5.0**)
+- Tags Git: `v1.5.0`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

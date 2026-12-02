@@ -1,4 +1,5 @@
 import ExcelJS from 'exceljs';
+import { colLetter, patchXlsx } from './xlsx-patch';
 
 /** Uma linha de uma aba, com todas as colunas originais em `data`. */
 export interface SheetRow {
@@ -105,42 +106,39 @@ function findRow(ws: ExcelJS.Worksheet, headers: Map<number, string>, rowKey: st
   return found;
 }
 
-function writeCell(row: ExcelJS.Row, col: number, value: string) {
-  const cell = row.getCell(col);
-  const asNumber = value !== '' && /^-?\d{1,15}$/.test(value) && typeof cell.value === 'number';
-  cell.value = value === '' ? null : asNumber ? Number(value) : value;
-}
-
-/** Aplica as operações sobre uma cópia do workbook e devolve o novo .xlsx. */
-export async function applyOps(buffer: Buffer, ops: SheetOp[]): Promise<Buffer> {
-  const wb = await loadWorkbook(buffer);
+/**
+ * Aplica as operações no .xlsx. O ExcelJS só LÊ (para localizar a linha); a escrita é um
+ * patch cirúrgico no XML (ver xlsx-patch.ts), preservando comentários, tabelas e estilos.
+ * Exclusão = esvaziar a linha (sem deslocar as de baixo, para não quebrar comentários/tabelas);
+ * um novo item reaproveita a primeira linha vazia.
+ * `createdRow` é o número da linha ocupada por uma operação `create`.
+ */
+export async function applyOps(buffer: Buffer, ops: SheetOp[]): Promise<{ buffer: Buffer; createdRow?: number }> {
+  let current = buffer;
+  let createdRow: number | undefined;
   for (const op of ops) {
+    const wb = await loadWorkbook(current);
     const ws = wb.getWorksheet(op.sheet);
     if (!ws) throw new Error(`Aba "${op.sheet}" não existe na planilha`);
     const headers = headersOf(ws);
+    const toCells = (values: Record<string, string>) => {
+      const cells: Record<string, string> = {};
+      for (const [col, h] of headers) if (h in values) cells[colLetter(col)] = values[h];
+      return cells;
+    };
 
     if (op.op === 'create') {
-      const last = ws.lastRow;
-      const row = ws.addRow([]);
-      for (const [col, h] of headers) {
-        writeCell(row, col, op.values[h] ?? '');
-        if (last) row.getCell(col).style = { ...last.getCell(col).style };
-      }
-      row.commit();
+      const res = await patchXlsx(current, ws.name, { kind: 'append', cells: toCells(op.values) });
+      current = res.buffer; createdRow = res.row;
       continue;
     }
 
     const row = findRow(ws, headers, op.rowKey);
     if (!row) throw new Error(`Linha "${op.rowKey}" não encontrada na aba "${op.sheet}" — sincronize e tente de novo`);
-    if (op.op === 'delete') {
-      ws.spliceRows(row.number, 1);
-    } else {
-      for (const [col, h] of headers) {
-        if (h in op.values) writeCell(row, col, op.values[h]);
-      }
-    }
+    const res = await patchXlsx(current, ws.name, op.op === 'delete' ? { kind: 'clear', row: row.number } : { kind: 'set', row: row.number, cells: toCells(op.values) });
+    current = res.buffer;
   }
-  return Buffer.from(await wb.xlsx.writeBuffer());
+  return { buffer: current, createdRow };
 }
 
 export async function listSheets(buffer: Buffer): Promise<{ name: string; headers: string[] }[]> {

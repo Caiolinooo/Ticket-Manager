@@ -5,6 +5,26 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.5.0] - 2026-12-02
+
+### Added
+- Dashboard **Estoque TI** redesenhado: cartões no estilo "etiqueta de patrimônio" (ícone por tipo, asset-name em destaque), modo tabela, agrupamento por aba da planilha, ordenação e atalho `/` para a busca.
+- **Tags reconhecidas automaticamente**: estado (em estoque, em uso, alugado, baixado), sistema operacional e alertas (sem responsável, sem serial, sem asset-name, Windows 10, serial ou asset-name repetido, alterado em 7 dias, aguardando aprovação), com filtro por chip e contagem.
+- Faixa **Precisa de atenção** com contagens clicáveis que filtram a lista.
+- Painel lateral de detalhes do item: todos os campos com botão de copiar, chave do Windows/IMEI mascarados, destaque colorido e histórico do próprio item.
+- **Personalizar**: cor de acento, cartões/tabela, densidade, colunas extras da tabela, liga/desliga de cada alerta, tags personalizadas por regra (campo + condição + cor) e destaques por item. Ficam no navegador de cada usuário.
+- `src/lib/inventory/xlsx-patch.ts`: edição cirúrgica do `.xlsx` (JSZip); `jszip` passa a ser dependência direta.
+
+### Fixed
+- Gravação na planilha não apaga mais o comentário encadeado nem desfigura as Tabelas do Excel (antes o arquivo era regravado inteiro pelo ExcelJS, perdendo comentários encadeados, estilos de tabela e configurações de impressão). Agora só o XML da aba editada muda; o restante do arquivo permanece idêntico.
+- Gravação recusada se a planilha mudou entre a leitura e o salvamento (nada é sobrescrito) e mensagem clara quando o arquivo está aberto no Excel por outra pessoa.
+- Novo item passa a ocupar a primeira linha vazia (e estende a Tabela quando fica logo abaixo dela).
+
+### Changed
+- Exclusão pelo dashboard **esvazia a linha** da planilha em vez de deslocar as linhas de baixo, para não quebrar comentários e tabelas.
+- `overrides` de `ws` (^8.23.1) por aviso de segurança em dependência do `pm2`. `npm audit`: 0 vulnerabilidades.
+- `package.json` → **1.5.0**.
+
 ## [1.4.0] - 2026-12-01
 
 ### Added
@@ -69,7 +89,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - Agrupamento de traces, Direct Fix / auditoria, portal client auth, baseline do produto.
 
-[1.4.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.2...HEAD
+[1.5.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.2.2...v1.3.0

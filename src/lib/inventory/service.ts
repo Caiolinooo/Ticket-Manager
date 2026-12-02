@@ -123,7 +123,7 @@ async function applyToSheetAndDb(ch: ChangeLike): Promise<{ itemId: string | nul
     else if (ch.action === 'DELETE') op = { op: 'delete', sheet: ch.sheet, rowKey: ch.rowKey };
     else op = { op: 'update', sheet: ch.sheet, rowKey: ch.rowKey, values };
 
-    const out = await applyOps(buffer, [op]);
+    const { buffer: out, createdRow } = await applyOps(buffer, [op]);
     await writeInventory(out, buffer);
 
     if (ch.action === 'DELETE') {
@@ -133,7 +133,8 @@ async function applyToSheetAndDb(ch: ChangeLike): Promise<{ itemId: string | nul
 
     const parsed = await parseWorkbook(out);
     if (ch.action === 'CREATE') {
-      const row = parsed.filter((r) => r.sheet === ch.sheet).sort((a, b) => b.rowNumber - a.rowNumber)[0];
+      const row = parsed.find((r) => r.sheet === ch.sheet && r.rowNumber === createdRow);
+      if (!row) throw new Error('Linha criada não encontrada após gravar a planilha');
       const item = await prisma.inventoryItem.create({
         data: { sheet: ch.sheet, rowKey: row.rowKey, ...promote(row.data), data: json(row.data) },
       });

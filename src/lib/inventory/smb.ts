@@ -79,7 +79,17 @@ export async function writeInventory(buffer: Buffer, original: Buffer): Promise<
 
     const exists = await smb([`ls "${backup}"`], tmp).then(() => true, (e) => (e.nt === 'NT_STATUS_OBJECT_NAME_NOT_FOUND' || e.nt === 'NT_STATUS_NO_SUCH_FILE' ? false : Promise.reject(e)));
     if (!exists) await smb([`put "${bak}" "${backup}"`], tmp);
-    await smb([`put "${out}" "${c.file}"`], tmp);
+
+    // alguém salvou a planilha entre a nossa leitura e agora? Então não sobrescrevemos.
+    const atual = await readInventory();
+    if (atual.hash !== hashOf(original)) throw new Error('A planilha foi alterada por outra pessoa durante a gravação. Nada foi sobrescrito — tente de novo.');
+
+    await smb([`put "${out}" "${c.file}"`], tmp).catch((e) => {
+      if (e.nt === 'NT_STATUS_SHARING_VIOLATION' || e.nt === 'NT_STATUS_ACCESS_DENIED') {
+        throw new Error('A planilha está aberta no Excel por outro usuário. Peça para fechar e tente novamente.');
+      }
+      throw e;
+    });
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }
