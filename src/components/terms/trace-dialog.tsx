@@ -11,7 +11,54 @@ interface PersonTrace { personId: string; name: string; inPortal: boolean; activ
 interface EquipTrace { key: string; label: string; holder: string; inStock: boolean; terms: TTerm[]; moves: Array<{ at: string; by: string; from: string; to: string; source: string }> }
 interface OffRow { personId: string; personName: string; state: 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null; termId: string | null; label: string; hold: string; detail: string }
 interface ActivePerson { id: string; name: string; email: string; role: string; pending: boolean; sheetItems: number }
-interface Gap { id: string; label: string; holder: string; personId: string; personName: string; hint: string }
+interface Gap {
+  id: string; label: string; holder: string; personId: string; personName: string; hint: string;
+  replaces: { termId: string; itemIndex: number; label: string; termDate: string } | null; pendingTermId: string | null;
+}
+
+/** Sugestão de regularização por pessoa: termo de troca (devolve o antigo + entrega o atual) ou termo de entrega. */
+function GapPerson({ list, onOpenTerm, onDrafts }: { list: Gap[]; onOpenTerm: (id: string) => void; onDrafts: (deliveryId: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const todo = list.filter((g) => !g.pendingTermId);
+  const swaps = todo.filter((g) => g.replaces);
+  const noTerm = list.every((g) => g.hint.startsWith('A pessoa não tem termo'));
+  const create = async () => {
+    setBusy(true); setError('');
+    try {
+      const r = await api('/api/terms/trace?swap=1', { method: 'POST', body: JSON.stringify({ personId: list[0].personId, invItemIds: todo.map((g) => g.id) }) });
+      onDrafts(r.deliveryId);
+    } catch (e) { setError((e as Error).message); setBusy(false); }
+  };
+  return (
+    <li className="rounded-xl border border-[#243049] bg-[#131b2e] p-3">
+      <p className="text-sm font-semibold text-slate-100">{list[0].personName} <span className="text-xs font-normal text-slate-500">· {list.length}</span></p>
+      <ul className="mt-1 space-y-1 text-xs text-slate-300">
+        {list.map((g) => (
+          <li key={g.id}>{g.label}
+            {g.pendingTermId
+              ? <button type="button" onClick={() => onOpenTerm(g.pendingTermId!)} className="ml-2 text-[11px] text-sky-300 hover:underline">já tem rascunho em aberto — abrir</button>
+              : <span className="block text-[11px] text-amber-300/90">{g.hint}</span>}
+          </li>
+        ))}
+      </ul>
+      {!!todo.length && (
+        <div className="mt-2.5 rounded-lg border border-[var(--acc)]/30 bg-[var(--acc)]/5 p-2.5 text-xs text-slate-300">
+          <p className="mb-1 font-semibold text-[var(--acc)]">{swaps.length ? 'Sugestão: termo de troca' : noTerm ? 'Sugestão: termo de entrega' : 'Sugestão: termo de entrega dos itens novos'}</p>
+          {swaps.length > 0 && (
+            <p><b className="text-slate-200">Devolução</b> de {swaps.map((g) => `${g.replaces!.label} (termo de ${fmtDate(g.replaces!.termDate)})`).join('; ')}</p>
+          )}
+          <p><b className="text-slate-200">Entrega</b> de {todo.map((g) => g.label).join('; ')}</p>
+          <p className="mt-1 text-[11px] text-slate-500">Cria os rascunhos; a TI confere as condições e libera para o funcionário assinar.</p>
+          <button type="button" disabled={busy} onClick={create} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[var(--acc)] px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110 disabled:opacity-50">
+            {busy ? 'Criando…' : swaps.length ? 'Criar termo de troca' : 'Criar termo de entrega'}
+          </button>
+          {error && <p role="alert" className="mt-1 text-[11px] text-rose-300">{error}</p>}
+        </div>
+      )}
+    </li>
+  );
+}
 
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-[var(--acc)]';
 const itemText = (i: TItem) => `${i.equipamento} ${[i.marca, i.modelo].filter(Boolean).join(' ')}${i.serie ? ` · ${i.serie}` : ''}`.trim();
@@ -35,7 +82,7 @@ function Line({ t, who, onOpen }: { t: TTerm; who: boolean; onOpen: (id: string)
   );
 }
 
-export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => void; onOpenTerm: (id: string) => void; onReturn: (termId: string) => void }) {
+export function TraceDialog({ onClose, onOpenTerm, onReturn, onDrafts }: { onClose: () => void; onOpenTerm: (id: string) => void; onReturn: (termId: string) => void; onDrafts: (deliveryId: string) => void }) {
   const [tab, setTab] = useState<'search' | 'gaps' | 'off' | 'active'>('search');
   const [off, setOff] = useState<OffRow[] | null>(null);
   const [active, setActive] = useState<ActivePerson[] | null>(null);
@@ -83,7 +130,7 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
     MOVED: { label: 'Sem devolução registrada', tone: '#fbbf24' }, IN_STOCK: { label: 'Voltou ao estoque sem termo de devolução', tone: '#38bdf8' }, NOT_IN_STOCK: { label: 'Fora do estoque atual', tone: '#94a3b8' },
   };
   const searched = q.trim().length >= 2;
-  const byPerson = (gaps ?? []).reduce<Record<string, Gap[]>>((m, g) => { (m[g.personName] ??= []).push(g); return m; }, {});
+  const byPerson = (gaps ?? []).reduce<Record<string, Gap[]>>((m, g) => { (m[g.personId] ??= []).push(g); return m; }, {});
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]" onClick={onClose}>
@@ -203,14 +250,9 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
               : !gaps.length ? <p className="py-8 text-center text-sm text-slate-300">Todo equipamento em uso por um funcionário do Portal tem termo de entrega vigente.</p>
                 : (
                   <>
-                    <p className="mb-3 text-xs text-slate-400">Equipamentos que a planilha mostra com um funcionário <b>ativo</b>, sem termo de entrega assinado (novo ou antigo) que cubra o item. Quando o termo da pessoa lista outro aparelho do mesmo tipo, aparece embaixo — quase sempre é uma troca feita sem termo novo. Use <b>Novo termo</b> para regularizar; quem já saiu está em <b>Desligados com equipamento</b>.</p>
+                    <p className="mb-3 text-xs text-slate-400">Equipamentos que a planilha mostra com um funcionário <b>ativo</b>, sem termo de entrega assinado (novo ou antigo) que cubra o item. Quando o termo da pessoa lista outro aparelho do mesmo tipo que não está mais com ela, é uma troca feita sem termo novo: use <b>Criar termo de troca</b> (devolução do antigo + entrega do atual). Quem já saiu está em <b>Desligados com equipamento</b>.</p>
                     <ul className="space-y-3">
-                      {Object.entries(byPerson).map(([name, list]) => (
-                        <li key={name} className="rounded-xl border border-[#243049] bg-[#131b2e] p-3">
-                          <p className="text-sm font-semibold text-slate-100">{name} <span className="text-xs font-normal text-slate-500">· {list.length}</span></p>
-                          <ul className="mt-1 space-y-1 text-xs text-slate-300">{list.map((g) => <li key={g.id}>{g.label}<span className="block text-[11px] text-amber-300/90">{g.hint}</span></li>)}</ul>
-                        </li>
-                      ))}
+                      {Object.entries(byPerson).map(([id, list]) => <GapPerson key={id} list={list} onOpenTerm={onOpenTerm} onDrafts={onDrafts} />)}
                     </ul>
                   </>
                 )

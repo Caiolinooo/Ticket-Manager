@@ -213,16 +213,24 @@ export async function searchTrace(q: string): Promise<{ people: PersonTrace[]; e
 }
 
 /** Equipamentos que a planilha mostra com uma pessoa do Portal e que não têm termo de entrega vigente. */
-export interface Gap { id: string; label: string; holder: string; personId: string; personName: string; hint: string }
+export interface Gap {
+  id: string; label: string; holder: string; personId: string; personName: string; hint: string;
+  /** item do termo assinado que este equipamento provavelmente substituiu (troca sem termo novo) */
+  replaces: { termId: string; itemIndex: number; label: string; termDate: string } | null;
+  /** já existe rascunho/termo aguardando assinatura com este equipamento */
+  pendingTermId: string | null;
+}
 
 /**
  * Funcionários ATIVOS com equipamento na planilha sem termo de entrega vigente que cubra o item (quem saiu da empresa
- * fica na aba de desligados). `hint` diz o que o termo da pessoa lista no lugar — normalmente uma troca sem termo novo.
+ * fica na aba de desligados). Quando o termo da pessoa lista outro aparelho do mesmo tipo que não está mais com ela,
+ * o par vira sugestão de **termo de troca** (devolução do antigo + entrega do atual); cada item antigo é usado uma vez.
  */
 export async function coverageGaps(): Promise<Gap[]> {
   const c = await load();
   const out: Gap[] = [];
   const itemText = (x: TermItem) => `${x.equipamento} ${[x.marca, x.modelo].filter(Boolean).join(' ')}${x.serie ? ` · ${x.serie}` : ''}`.trim();
+  const used = new Set<string>();
   for (const i of c.invs) {
     if (!i.assignedTo.trim()) continue;
     const res = resolveLabel(i.assignedTo, c.people, c.links);
@@ -230,10 +238,21 @@ export async function coverageGaps(): Promise<Gap[]> {
     const mine = c.rows.filter((r) => r.kind === 'DELIVERY' && r.status === 'SIGNED' && r.portalUserId === res.person.id);
     const covered = mine.some((r) => r.items.some((x) => invOf(x, c)?.id === i.id && statusOf(r, x, c).state === 'CURRENT'));
     if (covered) continue;
-    // itens do mesmo tipo que o termo da pessoa lista e que não estão com ela na planilha
-    const other = mine.flatMap((r) => r.items.filter((x) => !!equipClassOf(x) && equipClassOf(x) === equipClass(`${i.type} ${i.model}`) && ['MOVED', 'IN_STOCK', 'NOT_IN_STOCK'].includes(statusOf(r, x, c).state)).map((x) => `${itemText(x)} (termo de ${fmtDay(r.eventDate)})`));
-    const hint = other.length ? `O termo da pessoa lista no lugar: ${[...new Set(other)].join('; ')} — provável troca sem termo novo` : mine.length ? 'Os termos da pessoa não incluem este equipamento' : 'A pessoa não tem termo de entrega assinado';
-    out.push({ id: i.id, label: invLabel(i), holder: i.assignedTo, personId: res.person.id, personName: res.person.name, hint });
+    const pending = c.rows.find((r) => r.kind === 'DELIVERY' && (r.status === 'DRAFT' || r.status === 'PENDING') && r.portalUserId === res.person.id && r.items.some((x) => x.itemId === i.id));
+    // itens do mesmo tipo que o termo da pessoa lista e que não estão com ela na planilha (o mais recente primeiro)
+    const cls = equipClass(`${i.type} ${i.model}`);
+    const olds = [...mine].sort((a, b) => b.eventDate.getTime() - a.eventDate.getTime())
+      .flatMap((r) => r.items.map((x, n) => ({ r, x, n })))
+      .filter(({ r, x }) => !!cls && equipClassOf(x) === cls && ['MOVED', 'IN_STOCK', 'NOT_IN_STOCK'].includes(statusOf(r, x, c).state));
+    const pick = olds.find(({ r, n }) => !used.has(`${r.id}:${n}`));
+    if (pick) used.add(`${pick.r.id}:${pick.n}`);
+    const hint = olds.length ? `O termo da pessoa lista no lugar: ${[...new Set(olds.map(({ r, x }) => `${itemText(x)} (termo de ${fmtDay(r.eventDate)})`))].join('; ')} — provável troca sem termo novo`
+      : mine.length ? 'Os termos da pessoa não incluem este equipamento' : 'A pessoa não tem termo de entrega assinado';
+    out.push({
+      id: i.id, label: invLabel(i), holder: i.assignedTo, personId: res.person.id, personName: res.person.name, hint,
+      replaces: pick ? { termId: pick.r.id, itemIndex: pick.n, label: itemText(pick.x), termDate: pick.r.eventDate.toISOString() } : null,
+      pendingTermId: pending?.id ?? null,
+    });
   }
   return out.sort((a, b) => a.personName.localeCompare(b.personName, 'pt-BR'));
 }

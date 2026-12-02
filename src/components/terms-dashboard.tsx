@@ -155,7 +155,7 @@ export function TermsDashboard() {
       {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} related={terms} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
       {signing && <SignDialog term={signing} owner={false} portalSignature={false} onClose={() => setSigning(null)} onSigned={(t) => { replace(t); setSigning(null); void load(); }} />}
       {(creating || returning) && <NewTermDialog terms={terms} preset={returning} onClose={() => { setCreating(false); setReturning(null); }} onCreated={(t) => { replace(t); setCreating(false); setReturning(null); setOpenId(t.id); }} />}
-      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} onReturn={(id) => { const t = terms.find((x) => x.id === id); if (t) { setTracing(false); setReturning(t); } }} />}
+      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} onReturn={(id) => { const t = terms.find((x) => x.id === id); if (t) { setTracing(false); setReturning(t); } }} onDrafts={(id) => { setTracing(false); void load().then(() => setOpenId(id)); }} />}
       {helping && <ProcedureDialog onClose={() => setHelping(false)} />}
       {importing && <LegacyDialog onClose={() => setImporting(false)} onImported={() => void load()} />}
       {linking && <LinksDialog onClose={() => setLinking(false)} onChanged={() => void load()} />}

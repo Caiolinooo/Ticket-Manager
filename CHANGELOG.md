@@ -5,6 +5,14 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.2] - 2026-12-02
+
+### Added
+- **Sugestão de termo de troca** em *Rastrear → Em uso sem termo*: quando o termo da pessoa lista outro aparelho do mesmo tipo que não está mais com ela, a tela sugere a troca e o botão **Criar termo de troca** gera os rascunhos de **devolução** do antigo (ligada ao termo de origem, inclusive termos antigos em papel) e de **entrega** do que está com a pessoa hoje. Quem não tem termo nenhum recebe **Criar termo de entrega**. A sugestão é recalculada no servidor, cada aparelho antigo é usado uma vez e itens com rascunho em aberto não são duplicados (aparecem como "já tem rascunho em aberto — abrir").
+
+### Changed
+- `package.json` → **1.8.2**.
+
 ## [1.8.1] - 2026-12-02
 
 ### Fixed

@@ -2,7 +2,7 @@ import { prisma } from '@/lib/db';
 import { canonicalId, resolveLabel } from './match';
 import { listPeople } from './portal';
 import { createTerm, loadLinks } from './service';
-import { offboarding } from './trace';
+import { coverageGaps, offboarding } from './trace';
 
 /**
  * Regras do procedimento interno de TI aplicadas pelo sistema:
@@ -57,4 +57,33 @@ export async function activeWithoutTerm(): Promise<ActiveWithoutTerm[]> {
     .filter((p) => p.status === 'ACTIVE' && !p.aliasOf && !signed.has(p.id))
     .map((p) => ({ id: p.id, name: p.name, email: p.email, role: [p.position, p.department].filter(Boolean).join(' · '), pending: pending.has(p.id), sheetItems: items.get(p.id) ?? 0 }))
     .sort((a, b) => b.sheetItems - a.sheetItems || a.name.localeCompare(b.name, 'pt-BR'));
+}
+
+/**
+ * Regulariza o que a planilha mostra com um funcionário ativo sem termo vigente. Para cada equipamento:
+ * - se for troca (o termo da pessoa lista outro aparelho do mesmo tipo que não está mais com ela): rascunho de
+ *   DEVOLUÇÃO do antigo, ligado ao termo de origem;
+ * - e um único rascunho de ENTREGA com todos os equipamentos atuais.
+ * A sugestão é recalculada aqui (não confia no que veio da tela); itens que já têm rascunho em aberto são pulados.
+ */
+export async function createSwapDrafts(personId: string, invItemIds: string[], actor: { id?: string; name: string }) {
+  const gaps = (await coverageGaps()).filter((g) => g.personId === personId && invItemIds.includes(g.id) && !g.pendingTermId);
+  if (!gaps.length) throw new Error('Nada a regularizar: os equipamentos já têm termo ou rascunho em aberto');
+  const swaps = gaps.filter((g) => g.replaces);
+  const newText = gaps.map((g) => g.label).join('; ');
+  const returns: string[] = [];
+  const byParent = new Map<string, typeof swaps>();
+  for (const g of swaps) byParent.set(g.replaces!.termId, [...(byParent.get(g.replaces!.termId) ?? []), g]);
+  for (const [parentId, list] of byParent) {
+    const t = await createTerm({
+      kind: 'RETURN', parentId, parentItems: list.map((g) => g.replaces!.itemIndex), itemIds: [], source: 'MANUAL', actor,
+      note: `Troca: devolvido ao receber ${list.map((g) => g.label).join('; ')}. Confira as condições antes de liberar.`,
+    });
+    returns.push(t.id);
+  }
+  const delivery = await createTerm({
+    kind: 'DELIVERY', personId, itemIds: gaps.map((g) => g.id), source: 'MANUAL', actor,
+    note: swaps.length ? `Troca: substitui ${swaps.map((g) => g.replaces!.label).join('; ')}.` : undefined,
+  });
+  return { deliveryId: delivery.id, returnIds: returns, items: newText };
 }

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { fail, requireOperator } from '@/lib/inventory/http';
-import { activeWithoutTerm, draftReturnsForDismissed } from '@/lib/terms/procedure';
+import { activeWithoutTerm, createSwapDrafts, draftReturnsForDismissed } from '@/lib/terms/procedure';
 import { coverageGaps, offboarding, searchTrace, termStatuses } from '@/lib/terms/trace';
 
 export const dynamic = 'force-dynamic';
@@ -31,7 +31,13 @@ export async function POST(request: Request) {
   const auth = await requireOperator();
   if (auth instanceof NextResponse) return auth;
   try {
-    if (!new URL(request.url).searchParams.get('draftDismissed')) throw new Error('Ação inválida');
+    const q = new URL(request.url).searchParams;
+    if (q.get('swap')) {
+      const b = await request.json();
+      if (typeof b.personId !== 'string' || !Array.isArray(b.invItemIds)) throw new Error('Informe o funcionário e os equipamentos');
+      return NextResponse.json({ success: true, ...(await createSwapDrafts(b.personId, b.invItemIds.filter((x: unknown) => typeof x === 'string'), { id: auth.user.id, name: auth.user.name })) });
+    }
+    if (!q.get('draftDismissed')) throw new Error('Ação inválida');
     return NextResponse.json({ success: true, created: await draftReturnsForDismissed(auth.user.name) });
   } catch (e) {
     return fail(e, 400);
