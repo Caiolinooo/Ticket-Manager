@@ -11,7 +11,7 @@ interface PersonTrace { personId: string; name: string; inPortal: boolean; activ
 interface EquipTrace { key: string; label: string; holder: string; inStock: boolean; terms: TTerm[]; moves: Array<{ at: string; by: string; from: string; to: string; source: string }> }
 interface OffRow { personId: string; personName: string; state: 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null; termId: string | null; label: string; hold: string; detail: string }
 interface ActivePerson { id: string; name: string; email: string; role: string; pending: boolean; sheetItems: number }
-interface Gap { id: string; label: string; holder: string; personId: string; personName: string }
+interface Gap { id: string; label: string; holder: string; personId: string; personName: string; hint: string }
 
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-[var(--acc)]';
 const itemText = (i: TItem) => `${i.equipamento} ${[i.marca, i.modelo].filter(Boolean).join(' ')}${i.serie ? ` · ${i.serie}` : ''}`.trim();
@@ -203,12 +203,12 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => 
               : !gaps.length ? <p className="py-8 text-center text-sm text-slate-300">Todo equipamento em uso por um funcionário do Portal tem termo de entrega vigente.</p>
                 : (
                   <>
-                    <p className="mb-3 text-xs text-slate-400">Equipamentos que a planilha mostra com um funcionário do Portal, mas sem termo de entrega assinado (novo ou antigo) que cubra o item. Use <b>Novo termo</b> para regularizar.</p>
+                    <p className="mb-3 text-xs text-slate-400">Equipamentos que a planilha mostra com um funcionário <b>ativo</b>, sem termo de entrega assinado (novo ou antigo) que cubra o item. Quando o termo da pessoa lista outro aparelho do mesmo tipo, aparece embaixo — quase sempre é uma troca feita sem termo novo. Use <b>Novo termo</b> para regularizar; quem já saiu está em <b>Desligados com equipamento</b>.</p>
                     <ul className="space-y-3">
                       {Object.entries(byPerson).map(([name, list]) => (
                         <li key={name} className="rounded-xl border border-[#243049] bg-[#131b2e] p-3">
                           <p className="text-sm font-semibold text-slate-100">{name} <span className="text-xs font-normal text-slate-500">· {list.length}</span></p>
-                          <ul className="mt-1 space-y-0.5 text-xs text-slate-400">{list.map((g) => <li key={g.id}>{g.label}</li>)}</ul>
+                          <ul className="mt-1 space-y-1 text-xs text-slate-300">{list.map((g) => <li key={g.id}>{g.label}<span className="block text-[11px] text-amber-300/90">{g.hint}</span></li>)}</ul>
                         </li>
                       ))}
                     </ul>

@@ -27,7 +27,7 @@ export function equipClass(text: string): EquipClass {
   if (/monitor|display/.test(t)) return 'monitor';
   if (/celular|smartphone|telefone|galaxy|iphone|\bmoto\b/.test(t)) return 'phone';
   if (/desktop|torre|optiplex/.test(t)) return 'desktop';
-  if (/impressora/.test(t)) return 'printer';
+  if (/impressora|printer|multifuncional/.test(t)) return 'printer';
   return null;
 }
 

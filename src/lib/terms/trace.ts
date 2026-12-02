@@ -2,7 +2,7 @@ import { prisma } from '@/lib/db';
 import { canonicalId, distance, norm, portalState, resolveLabel, tokens, type Person, type PortalState } from './match';
 import { listPeople } from './portal';
 import { loadLinks, type TermItem } from './service';
-import { namesCompatible, sameKind } from './equip-match';
+import { equipClass, namesCompatible, sameKind } from './equip-match';
 import { compareTerms } from './order';
 
 /**
@@ -29,7 +29,9 @@ interface Row {
 
 const whenOf = (r: Row) => (r.signedAt ?? r.eventDate).getTime();
 const byHistory = (a: Row, b: Row) => compareTerms({ id: a.id, kind: a.kind as 'DELIVERY' | 'RETURN', parentId: a.parentId, when: whenOf(a) }, { id: b.id, kind: b.kind as 'DELIVERY' | 'RETURN', parentId: b.parentId, when: whenOf(b) });
-const usable = (s: string) => norm(s).length >= 4;
+/** Parece um número de série/IMEI/asset de verdade? (tem dígito; "Entrada TAG" ou "s/ id" não contam) */
+const usable = (s: string) => norm(s).length >= 4 && /\d/.test(s);
+const sameModel = (a: string, b: string) => { const x = norm(a), y = norm(b); return x.length >= 3 && y.length >= 3 && (x.includes(y) || y.includes(x)); };
 const fmtDay = (d: Date) => d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
 async function load() {
@@ -51,16 +53,32 @@ async function load() {
     for (const [h, v] of Object.entries(r.data)) if (/imei|serie|serial/.test(norm(h)) && v) for (const part of String(v).split(/[\/,;]+/)) add(part.trim(), r);
   }
   const byId = new Map(invs.map((r) => [r.id, r]));
-  return { rows, invs, byId, bySerial, people, links };
+  const ctx = { rows, invs, byId, bySerial, people, links, fallback: new Map<TermItem, Inv>() };
+  // Sem número de série num dos lados: casa pela mesma pessoa + mesmo tipo + mesmo modelo, se houver um único candidato.
+  // Dois números de série diferentes nunca casam (são aparelhos diferentes).
+  for (const r of rows) {
+    if (r.kind !== 'DELIVERY' || r.status === 'CANCELED') continue;
+    for (const it of r.items) {
+      if (it.itemId || serialHit(it, ctx)) continue;
+      const cands = invs.filter((v) => sameKind(it, v) && sameModel(it.modelo, v.model) && holderIs(v.assignedTo, r.portalUserId, r.employee.name, ctx)
+        && !(usable(it.serie) && [v.serial, v.assetName].some((x) => usable(x)) && ![v.serial, v.assetName].some((x) => norm(x) === norm(it.serie))));
+      if (cands.length === 1) ctx.fallback.set(it, cands[0]);
+    }
+  }
+  return ctx;
 }
 type Ctx = Awaited<ReturnType<typeof load>>;
 
 /** Linha do estoque que corresponde ao equipamento do termo (por vínculo ou por série única). */
+function serialHit(it: TermItem, c: Pick<Ctx, 'bySerial'>): Inv | null {
+  const hit = [it.serie, ...it.serie.split(/[\/,;\s]+/)].filter(usable).map((s) => c.bySerial.get(norm(s))).find((l) => l?.length === 1);
+  return hit && sameKind(it, hit[0]) ? hit[0] : null;
+}
+
 function invOf(it: TermItem, c: Ctx): Inv | null {
   if (it.itemId && c.byId.has(it.itemId)) return c.byId.get(it.itemId)!;
   if (it.itemId) return null;
-  const hit = [it.serie, ...it.serie.split(/[\/,;\s]+/)].filter(usable).map((s) => c.bySerial.get(norm(s))).find((l) => l?.length === 1);
-  return hit && sameKind(it, hit[0]) ? hit[0] : null;
+  return serialHit(it, c) ?? c.fallback.get(it) ?? null;
 }
 
 /** Chave de identidade do equipamento: linha do estoque, ou o número de série. */
@@ -70,10 +88,11 @@ function equipKey(it: TermItem, c: Ctx): string | null {
   return usable(it.serie) ? `ser:${norm(it.serie)}` : null;
 }
 
+const equipClassOf = (x: TermItem) => equipClass(`${x.equipamento} ${x.modelo}`);
 const tokenEq = (a: string, b: string) => a === b || (a.length >= 4 && b.length >= 4 && distance(a, b) <= 1);
 
 /** O texto do campo "Usuário" da planilha é a pessoa do termo? */
-function holderIs(label: string, personId: string, personName: string, c: Ctx): boolean {
+function holderIs(label: string, personId: string, personName: string, c: Pick<Ctx, 'people' | 'links'>): boolean {
   if (!label.trim()) return false;
   const r = resolveLabel(label, c.people, c.links);
   if (r.kind === 'person') return r.person.id === personId;
@@ -194,18 +213,29 @@ export async function searchTrace(q: string): Promise<{ people: PersonTrace[]; e
 }
 
 /** Equipamentos que a planilha mostra com uma pessoa do Portal e que não têm termo de entrega vigente. */
-export async function coverageGaps(): Promise<Array<{ id: string; label: string; holder: string; personId: string; personName: string }>> {
+export interface Gap { id: string; label: string; holder: string; personId: string; personName: string; hint: string }
+
+/**
+ * Funcionários ATIVOS com equipamento na planilha sem termo de entrega vigente que cubra o item (quem saiu da empresa
+ * fica na aba de desligados). `hint` diz o que o termo da pessoa lista no lugar — normalmente uma troca sem termo novo.
+ */
+export async function coverageGaps(): Promise<Gap[]> {
   const c = await load();
-  const out: Array<{ id: string; label: string; holder: string; personId: string; personName: string }> = [];
+  const out: Gap[] = [];
+  const itemText = (x: TermItem) => `${x.equipamento} ${[x.marca, x.modelo].filter(Boolean).join(' ')}${x.serie ? ` · ${x.serie}` : ''}`.trim();
   for (const i of c.invs) {
     if (!i.assignedTo.trim()) continue;
     const res = resolveLabel(i.assignedTo, c.people, c.links);
-    if (res.kind !== 'person') continue;
-    const covered = c.rows.some((r) => r.kind === 'DELIVERY' && r.status === 'SIGNED' && r.portalUserId === res.person.id
-      && r.items.some((x) => invOf(x, c)?.id === i.id) && statusOf(r, r.items.find((x) => invOf(x, c)?.id === i.id)!, c).state === 'CURRENT');
-    if (!covered) out.push({ id: i.id, label: invLabel(i), holder: i.assignedTo, personId: res.person.id, personName: res.person.name });
+    if (res.kind !== 'person' || res.person.status !== 'ACTIVE') continue;
+    const mine = c.rows.filter((r) => r.kind === 'DELIVERY' && r.status === 'SIGNED' && r.portalUserId === res.person.id);
+    const covered = mine.some((r) => r.items.some((x) => invOf(x, c)?.id === i.id && statusOf(r, x, c).state === 'CURRENT'));
+    if (covered) continue;
+    // itens do mesmo tipo que o termo da pessoa lista e que não estão com ela na planilha
+    const other = mine.flatMap((r) => r.items.filter((x) => !!equipClassOf(x) && equipClassOf(x) === equipClass(`${i.type} ${i.model}`) && ['MOVED', 'IN_STOCK', 'NOT_IN_STOCK'].includes(statusOf(r, x, c).state)).map((x) => `${itemText(x)} (termo de ${fmtDay(r.eventDate)})`));
+    const hint = other.length ? `O termo da pessoa lista no lugar: ${[...new Set(other)].join('; ')} — provável troca sem termo novo` : mine.length ? 'Os termos da pessoa não incluem este equipamento' : 'A pessoa não tem termo de entrega assinado';
+    out.push({ id: i.id, label: invLabel(i), holder: i.assignedTo, personId: res.person.id, personName: res.person.name, hint });
   }
-  return out.sort((a, b) => a.personName.localeCompare(b.personName));
+  return out.sort((a, b) => a.personName.localeCompare(b.personName, 'pt-BR'));
 }
 
 /* ───────────── equipamentos com quem já saiu da empresa ───────────── */

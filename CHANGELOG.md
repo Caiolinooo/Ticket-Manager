@@ -5,6 +5,17 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.1] - 2026-12-02
+
+### Fixed
+- **"Em uso sem termo" mostrava equipamento coberto por termo** (ex.: iPhone 13 da Andresa): o cruzamento termo × planilha só reconhecia número de série/asset exatos. Agora, quando falta número de série em um dos lados (ou a planilha tem algo como "Entrada TAG"), o item casa pela **mesma pessoa + mesmo tipo + mesmo modelo**, se houver um único candidato; dois números de série diferentes continuam sendo aparelhos diferentes. Vale para lista, cards, gaveta, rastreio e desligados.
+- "Em uso sem termo" lista só funcionários **ativos** (quem saiu está em *Desligados com equipamento*) e cada linha diz **o que o termo da pessoa lista no lugar** — quase sempre uma troca feita sem termo novo.
+- Impressora passa a ser reconhecida como tipo de equipamento; só devolução **assinada** conta como devolvida; item repetido em termo posterior da mesma pessoa conta como renovado.
+- Termos antigos: devolução do notebook anterior registrada na folha de 23/11/2026 (Caio) e página escaneada por engano anotada, conforme confirmação da TI.
+
+### Changed
+- `package.json` → **1.8.1**.
+
 ## [1.8.0] - 2026-12-02
 
 ### Added
