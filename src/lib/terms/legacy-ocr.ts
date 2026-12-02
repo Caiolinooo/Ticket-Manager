@@ -4,6 +4,7 @@ import type { Condition } from './docx';
 import { norm } from './match';
 import type { LegacyMeta } from './legacy';
 import type { TermItem } from './service';
+import { sameKind } from './equip-match';
 
 /**
  * Aplica ao histórico importado a leitura (OCR por IA local) dos PDFs escaneados que não têm texto:
@@ -28,14 +29,19 @@ const clean = (s?: string | null) => (s ?? '').replace(/\s+/g, ' ').trim();
 const IA_FLAG = 'Lido por IA a partir do PDF escaneado — conferir com o original';
 
 export async function applyOcr(results: Record<string, OcrResult>): Promise<{ returns: number; deliveries: number; skipped: number; dateRejected: string[] }> {
-  const inv = await prisma.inventoryItem.findMany({ select: { id: true, serial: true, assetName: true, data: true } });
+  const inv = await prisma.inventoryItem.findMany({ select: { id: true, serial: true, assetName: true, data: true, type: true, model: true } });
+  const invById = new Map(inv.map((r) => [r.id, r]));
   const idx = new Map<string, string[]>();
   const add = (k: string, id: string) => { const key = norm(k); if (key.length < 4) return; idx.set(key, [...new Set([...(idx.get(key) ?? []), id])]); };
   for (const r of inv) {
     add(r.serial, r.id); add(r.assetName, r.id);
     for (const [h, v] of Object.entries((r.data ?? {}) as Record<string, string>)) if (/imei|serie|serial/.test(norm(h)) && v) for (const p of String(v).split(/[\/,;]+/)) add(p.trim(), r.id);
   }
-  const link = (serie: string) => { const hit = [serie, ...serie.split(/[\/,;\s]+/)].map((s) => idx.get(norm(s))).find((l) => l?.length === 1); return hit ? hit[0] : null; };
+  const link = (serie: string, e: { equipamento: string; modelo: string }) => {
+    const hit = [serie, ...serie.split(/[\/,;\s]+/)].map((s) => idx.get(norm(s))).find((l) => l?.length === 1);
+    const row = hit ? invById.get(hit[0]) : null;
+    return row && sameKind(e, row) ? row.id : null;
+  };
 
   const out = { returns: 0, deliveries: 0, skipped: 0, dateRejected: [] as string[] };
   for (const [id, res] of Object.entries(results)) {
@@ -80,7 +86,7 @@ export async function applyOcr(results: Record<string, OcrResult>): Promise<{ re
       if (!eq.length || (t.items as unknown[]).length) { out.skipped++; continue; }
       const seen = new Set<string>();
       const items: TermItem[] = eq.map((e) => ({
-        itemId: link(clean(e.numero_serie)), equipamento: clean(e.equipamento), marca: clean(e.marca), modelo: clean(e.modelo),
+        itemId: link(clean(e.numero_serie), { equipamento: clean(e.equipamento), modelo: clean(e.modelo) }), equipamento: clean(e.equipamento), marca: clean(e.marca), modelo: clean(e.modelo),
         serie: clean(e.numero_serie), outros: clean(e.outros), obs: clean(e.observacoes),
       })).filter((i) => { const k = `${norm(i.equipamento)}|${norm(i.serie)}|${norm(i.modelo)}`; if (seen.has(k)) return false; seen.add(k); return true; });
       data.items = json(items);

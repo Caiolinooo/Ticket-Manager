@@ -9,7 +9,7 @@ import { kindOf } from '@/components/inventory/tags';
 import { putFileUnique } from '@/lib/inventory/smb';
 import { renderTermDocx, type Condition, type EmployeeSnap, type Equip, type TermDoc } from './docx';
 import { docxToPdf } from './pdf';
-import { norm, resolveLabel, type LinkInfo, type Person, type Resolution } from './match';
+import { norm, portalState, resolveLabel, type LinkInfo, type Person, type PortalState, type Resolution } from './match';
 import { fetchPortalSignature, findPersonByEmail, getPerson, listPeople } from './portal';
 
 export type TermKind = 'DELIVERY' | 'RETURN';
@@ -76,7 +76,8 @@ export async function getTermRow(id: string) {
   return t;
 }
 
-export async function listTerms(filter: { status?: string; kind?: string; personId?: string; excludeDraft?: boolean }) {
+export async function listTerms(filter: { status?: string; kind?: string; personId?: string; excludeDraft?: boolean }): Promise<Array<TermView & { person: PortalState }>> {
+  const people = await listPeople();
   const rows = await prisma.responsibilityTerm.findMany({
     where: {
       ...(filter.status ? { status: filter.status } : filter.excludeDraft ? { status: { in: ['PENDING', 'SIGNED'] } } : {}),
@@ -87,7 +88,7 @@ export async function listTerms(filter: { status?: string; kind?: string; person
     orderBy: [{ eventDate: 'desc' }, { createdAt: 'desc' }],
     take: 500,
   });
-  return rows.map((r) => toView(r));
+  return rows.map((r) => ({ ...toView(r), person: portalState(r.portalUserId, people) }));
 }
 
 /** O usuário logado é o funcionário dono do termo? (pelo cadastro do Portal, nunca pelo e-mail digitado no termo) */

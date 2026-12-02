@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { AlertTriangle, Ban, Download, FileText, Paperclip, PenLine, Save, Send, Undo2, X } from 'lucide-react';
+import { PersonBadge } from './person-badge';
 import { HOLD_TONE, KIND_LABEL, STATUS, api, fmt, legacyOf, toInputDate, type Condition, type Employee, type Equip, type ItemStatus, type Term } from './types';
 
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] px-2.5 py-1.5 text-sm text-slate-100 outline-none transition focus:border-[var(--acc)] disabled:opacity-60';
@@ -73,7 +74,7 @@ export function TermDrawer({ term, admin, onClose, onChanged, onSign, onReturn }
               {term.source === 'AUTO' && <span className="rounded-full border border-[#2b3957] px-2 py-0.5 text-slate-400">Criado automaticamente</span>}
               {legacy && <span className="rounded-full border border-violet-400/40 bg-violet-400/10 px-2 py-0.5 text-violet-300">Termo antigo · em papel</span>}
             </div>
-            <h3 className="truncate text-lg font-semibold text-slate-100">{term.employee.name}</h3>
+            <h3 className="flex flex-wrap items-center gap-2 text-lg font-semibold text-slate-100"><span className="truncate">{term.employee.name}</span><PersonBadge person={term.person} /></h3>
             <p className="text-xs text-slate-500">{legacy ? `Importado do arquivo em ${fmt(term.createdAt)}` : `Criado ${fmt(term.createdAt)}${term.createdByName ? ` por ${term.createdByName}` : ''}`}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Fechar" className="rounded-lg p-1.5 text-slate-400 hover:bg-white/5 hover:text-slate-100"><X className="h-5 w-5" /></button>

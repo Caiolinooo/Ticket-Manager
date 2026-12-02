@@ -6,9 +6,16 @@ import type { Person } from './match';
 interface Row {
   id: string; email: string | null; name: string | null; first_name: string | null; last_name: string | null;
   position: string | null; department: string | null; phone_number: string | null; active: boolean | null; signature_url: string | null;
+  hr_status: string | null; hr_dismissed: string | null;
 }
 
 const str = (v: string | null | undefined) => (v ?? '').trim();
+
+/** Só lê a situação e a data do desligamento do RH — nada de salário, documentos ou motivo. */
+function statusOf(r: Row): Person['status'] {
+  if (r.active !== false) return 'ACTIVE';
+  return /^desligad/i.test(str(r.hr_status)) || /^\d{4}-/.test(str(r.hr_dismissed)) ? 'DISMISSED' : 'DEACTIVATED';
+}
 
 const toPerson = (r: Row): Person => ({
   id: r.id,
@@ -18,10 +25,12 @@ const toPerson = (r: Row): Person => ({
   department: str(r.department),
   phone: str(r.phone_number),
   active: r.active !== false,
+  status: statusOf(r),
+  dismissedAt: /^\d{4}-\d{2}-\d{2}/.test(str(r.hr_dismissed)) ? str(r.hr_dismissed).slice(0, 10) : null,
   hasSignature: !!str(r.signature_url),
 });
 
-const COLUMNS = 'id, email, name, first_name, last_name, position, department, phone_number, active, signature_url';
+const COLUMNS = "id, email, name, first_name, last_name, position, department, phone_number, active, signature_url, mio_data->>'situacao' AS hr_status, COALESCE(mio_data->>'data_demissao', mio_data->>'demitido_em') AS hr_dismissed";
 
 async function query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });

@@ -1,7 +1,9 @@
 import { prisma } from '@/lib/db';
-import { distance, norm, resolveLabel, tokens, type Person } from './match';
+import { distance, norm, portalState, resolveLabel, tokens, type Person, type PortalState } from './match';
 import { listPeople } from './portal';
 import { loadLinks, type TermItem } from './service';
+import { namesCompatible, sameKind } from './equip-match';
+import { compareTerms } from './order';
 
 /**
  * Cruza os termos (novos e antigos importados) com o estoque atual para responder:
@@ -21,10 +23,12 @@ export interface TraceTerm {
 
 interface Inv { id: string; sheet: string; type: string; brand: string; model: string; serial: string; assetName: string; assignedTo: string; data: Record<string, string> }
 interface Row {
-  id: string; kind: string; status: string; source: string; parentId: string | null; portalUserId: string; eventDate: Date; signedVia: string | null;
+  id: string; kind: string; status: string; source: string; parentId: string | null; portalUserId: string; eventDate: Date; signedAt: Date | null; signedVia: string | null;
   employee: { name: string }; items: TermItem[]; signedMeta: { legacy?: { review?: string[] } } | null;
 }
 
+const whenOf = (r: Row) => (r.signedAt ?? r.eventDate).getTime();
+const byHistory = (a: Row, b: Row) => compareTerms({ id: a.id, kind: a.kind as 'DELIVERY' | 'RETURN', parentId: a.parentId, when: whenOf(a) }, { id: b.id, kind: b.kind as 'DELIVERY' | 'RETURN', parentId: b.parentId, when: whenOf(b) });
 const usable = (s: string) => norm(s).length >= 4;
 const fmtDay = (d: Date) => d.toLocaleDateString('pt-BR', { timeZone: 'America/Sao_Paulo' });
 
@@ -32,7 +36,7 @@ async function load() {
   const [terms, inv, people, links] = await Promise.all([
     prisma.responsibilityTerm.findMany({
       where: { status: { not: 'CANCELED' } }, orderBy: { eventDate: 'asc' },
-      select: { id: true, kind: true, status: true, source: true, parentId: true, portalUserId: true, eventDate: true, signedVia: true, employee: true, items: true, signedMeta: true },
+      select: { id: true, kind: true, status: true, source: true, parentId: true, portalUserId: true, eventDate: true, signedAt: true, signedVia: true, employee: true, items: true, signedMeta: true },
     }),
     prisma.inventoryItem.findMany({ select: { id: true, sheet: true, type: true, brand: true, model: true, serial: true, assetName: true, assignedTo: true, data: true } }),
     listPeople(), loadLinks(),
@@ -53,8 +57,9 @@ type Ctx = Awaited<ReturnType<typeof load>>;
 /** Linha do estoque que corresponde ao equipamento do termo (por vínculo ou por série única). */
 function invOf(it: TermItem, c: Ctx): Inv | null {
   if (it.itemId && c.byId.has(it.itemId)) return c.byId.get(it.itemId)!;
+  if (it.itemId) return null;
   const hit = [it.serie, ...it.serie.split(/[\/,;\s]+/)].filter(usable).map((s) => c.bySerial.get(norm(s))).find((l) => l?.length === 1);
-  return hit ? hit[0] : null;
+  return hit && sameKind(it, hit[0]) ? hit[0] : null;
 }
 
 /** Chave de identidade do equipamento: linha do estoque, ou o número de série. */
@@ -72,8 +77,7 @@ function holderIs(label: string, personId: string, personName: string, c: Ctx): 
   const r = resolveLabel(label, c.people, c.links);
   if (r.kind === 'person') return r.person.id === personId;
   if (r.kind === 'ignored') return false;
-  const lt = tokens(label), nt = tokens(personName);
-  return lt.length >= 2 && lt.every((t) => nt.some((n) => tokenEq(t, n)));
+  return namesCompatible(label, personName) && tokens(label).length >= 2;
 }
 
 export function statusOf(term: Row, it: TermItem, c: Ctx): ItemStatus {
@@ -90,15 +94,15 @@ export function statusOf(term: Row, it: TermItem, c: Ctx): ItemStatus {
   const later = key ? c.rows.find((r) => r.kind === 'DELIVERY' && r.id !== term.id && r.portalUserId !== term.portalUserId && r.eventDate.getTime() > t0 && r.items.some((x) => equipKey(x, c) === key)) : null;
   if (later) return { state: 'PASSED', label: 'Passou para outra pessoa', detail: `Entregue a ${later.employee.name} em ${fmtDay(later.eventDate)}`, invItemId };
 
-  if (inv?.assignedTo.trim()) return { state: 'MOVED', label: 'Hoje com outra pessoa', detail: `A planilha mostra o equipamento com ${inv.assignedTo}`, invItemId };
-  if (inv) return { state: 'IN_STOCK', label: 'No estoque', detail: 'Sem usuário na planilha', invItemId };
+  if (inv?.assignedTo.trim()) return { state: 'MOVED', label: 'Divergência: planilha mostra outra pessoa', detail: `Sem devolução nem novo termo, mas a planilha mostra o equipamento com ${inv.assignedTo}`, invItemId };
+  if (inv) return { state: 'IN_STOCK', label: 'Divergência: planilha mostra no estoque', detail: 'Não há devolução registrada, mas a planilha mostra o equipamento sem usuário', invItemId };
   return { state: 'NOT_IN_STOCK', label: 'Fora do estoque atual', detail: 'Não consta na planilha (baixado, trocado ou número de série diferente)', invItemId: null };
 }
 
 function toTrace(r: Row, c: Ctx, withStatus: boolean): TraceTerm {
   return {
     id: r.id, kind: r.kind as 'DELIVERY' | 'RETURN', status: r.status, legacy: r.source === 'LEGACY', signedVia: r.signedVia,
-    date: r.eventDate.toISOString(), personId: r.portalUserId, personName: r.employee.name, parentId: r.parentId, review: r.signedMeta?.legacy?.review ?? [],
+    date: (r.signedAt ?? r.eventDate).toISOString(), personId: r.portalUserId, personName: r.employee.name, parentId: r.parentId, review: r.signedMeta?.legacy?.review ?? [],
     items: r.items.map((i) => ({ ...i, status: withStatus && r.kind === 'DELIVERY' && r.status === 'SIGNED' ? statusOf(r, i, c) : null })),
   };
 }
@@ -118,7 +122,7 @@ export interface EquipTrace {
   terms: TraceTerm[];
   moves: Array<{ at: string; by: string; from: string; to: string; source: string }>;
 }
-export interface PersonTrace { personId: string; name: string; inPortal: boolean; active: boolean | null; terms: TraceTerm[]; current: Array<{ id: string; label: string; covered: boolean }> }
+export interface PersonTrace { personId: string; name: string; inPortal: boolean; active: boolean | null; portal: PortalState; terms: TraceTerm[]; current: Array<{ id: string; label: string; covered: boolean }> }
 
 const invLabel = (i: Pick<Inv, 'type' | 'brand' | 'model' | 'serial' | 'assetName'>) => `${i.type || 'Equipamento'} ${[i.brand, i.model].filter(Boolean).join(' ')} · ${i.assetName || i.serial || 's/ id'}`.trim();
 
@@ -148,12 +152,12 @@ export async function searchTrace(q: string): Promise<{ people: PersonTrace[]; e
   const people: PersonTrace[] = [];
   for (const [id, v] of names) {
     if (!match(v.name) && !(v.person && norm(v.person.email).includes(qk))) continue;
-    const terms = c.rows.filter((r) => r.portalUserId === id).map((r) => toTrace(r, c, true));
+    const terms = c.rows.filter((r) => r.portalUserId === id).sort(byHistory).map((r) => toTrace(r, c, true));
     const current = c.invs.filter((i) => holderIs(i.assignedTo, id, v.name, c)).map((i) => ({
       id: i.id, label: invLabel(i),
       covered: c.rows.some((r) => r.kind === 'DELIVERY' && r.status === 'SIGNED' && r.portalUserId === id && r.items.some((x) => invOf(x, c)?.id === i.id) && statusOf(r, r.items.find((x) => invOf(x, c)?.id === i.id)!, c).state !== 'RETURNED'),
     }));
-    people.push({ personId: id, name: v.name, inPortal: !!v.person, active: v.person ? v.person.active : null, terms, current });
+    people.push({ personId: id, name: v.name, inPortal: !!v.person, active: v.person ? v.person.active : null, portal: portalState(id, c.people), terms, current });
   }
 
   /* equipamentos: série, asset, IMEI, modelo ou nome do usuário atual */
@@ -178,7 +182,7 @@ export async function searchTrace(q: string): Promise<{ people: PersonTrace[]; e
   const moves = await movesOf(list.map(([, g]) => g.inv?.id).filter(Boolean) as string[]);
   const equipment: EquipTrace[] = list.map(([key, g]) => ({
     key, label: g.label, invItemId: g.inv?.id ?? null, holder: g.inv?.assignedTo ?? '', inStock: !!g.inv && !g.inv.assignedTo.trim(),
-    terms: g.terms.map((r) => toTrace(r, c, false)).map((t) => ({ ...t, items: t.items.filter((i) => equipKey(i, c) === key) })),
+    terms: g.terms.sort(byHistory).map((r) => toTrace(r, c, false)).map((t) => ({ ...t, items: t.items.filter((i) => equipKey(i, c) === key) })),
     moves: g.inv ? moves.get(g.inv.id) ?? [] : [],
   }));
   return { people: people.slice(0, 25), equipment };
@@ -197,4 +201,49 @@ export async function coverageGaps(): Promise<Array<{ id: string; label: string;
     if (!covered) out.push({ id: i.id, label: invLabel(i), holder: i.assignedTo, personId: res.person.id, personName: res.person.name });
   }
   return out.sort((a, b) => a.personName.localeCompare(b.personName));
+}
+
+/* ───────────── equipamentos com quem já saiu da empresa ───────────── */
+
+export interface OffboardRow {
+  personId: string; personName: string; state: 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null;
+  termId: string | null; label: string; hold: HoldState | 'SHEET_ONLY'; detail: string;
+}
+
+const URGENCY: Record<OffboardRow['hold'], number> = { CURRENT: 0, SHEET_ONLY: 1, MOVED: 2, IN_STOCK: 3, NOT_IN_STOCK: 4, PASSED: 5, RETURNED: 6 };
+
+/**
+ * Pessoas desligadas (RH do Portal), desativadas ou que não constam mais no Portal e que ainda aparecem com
+ * equipamento: pela planilha de hoje ou por um termo de entrega assinado sem devolução registrada.
+ * Quem não consta no Portal só entra quando a planilha ainda mostra o equipamento com a pessoa.
+ */
+export async function offboarding(): Promise<OffboardRow[]> {
+  const c = await load();
+  const out: OffboardRow[] = [];
+  const covered = new Set<string>();
+  const itemText = (i: TermItem) => `${i.equipamento} ${[i.marca, i.modelo].filter(Boolean).join(' ')}${i.serie ? ` · ${i.serie}` : ''}`.trim();
+
+  for (const r of c.rows) {
+    if (r.kind !== 'DELIVERY' || r.status !== 'SIGNED') continue;
+    const ps = portalState(r.portalUserId, c.people);
+    if (ps.state === 'ACTIVE') continue;
+    for (const it of r.items) {
+      const st = statusOf(r, it, c);
+      if (st.state === 'RETURNED' || st.state === 'PASSED') continue;
+      if (ps.state === 'ABSENT' && st.state !== 'CURRENT') continue;
+      if (st.invItemId) covered.add(`${r.portalUserId}|${st.invItemId}`);
+      out.push({ personId: r.portalUserId, personName: r.employee.name, state: ps.state, dismissedAt: ps.dismissedAt, termId: r.id, label: itemText(it), hold: st.state, detail: st.detail });
+    }
+  }
+
+  // planilha mostra o equipamento com alguém desligado, mas não há termo de entrega no sistema
+  for (const i of c.invs) {
+    if (!i.assignedTo.trim()) continue;
+    const res = resolveLabel(i.assignedTo, c.people, c.links);
+    if (res.kind !== 'person' || res.person.status === 'ACTIVE') continue;
+    if (covered.has(`${res.person.id}|${i.id}`)) continue;
+    out.push({ personId: res.person.id, personName: res.person.name, state: res.person.status, dismissedAt: res.person.dismissedAt, termId: null, label: invLabel(i), hold: 'SHEET_ONLY', detail: `A planilha mostra o equipamento com ${i.assignedTo}, sem termo de entrega no sistema` });
+  }
+
+  return out.sort((a, b) => URGENCY[a.hold] - URGENCY[b.hold] || (a.dismissedAt ?? '9').localeCompare(b.dismissedAt ?? '9') || a.personName.localeCompare(b.personName, 'pt-BR'));
 }

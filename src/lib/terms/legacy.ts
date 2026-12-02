@@ -8,6 +8,7 @@ import { parseLegacyDocx, type LegacyDoc } from './legacy-parse';
 import { distance, norm, resolveLabel, tokens, type LinkInfo, type Person } from './match';
 import { listPeople } from './portal';
 import { loadLinks, type TermItem } from './service';
+import { namesCompatible, sameKind } from './equip-match';
 
 /**
  * Importação dos termos antigos (Word + PDF escaneado) que a TI já guarda na pasta de rede.
@@ -157,22 +158,31 @@ const DAY_MS = 86_400_000;
 
 interface ParsedWord { ref: FileRef; doc: LegacyDoc; person: { id: string; inPortal: boolean; person: Person | null }; date: Date; approx: boolean }
 
-function personFromDoc(doc: LegacyDoc, people: Person[], links: Map<string, LinkInfo>): ParsedWord['person'] {
+function personFromDoc(doc: LegacyDoc, people: Person[], links: Map<string, LinkInfo>): ParsedWord['person'] & { conflict?: string } {
+  const paper = doc.employee.name;
+  let conflict: string | undefined;
+  // 1) e-mail do documento → só vale se o nome também for compatível (o papel pode ter e-mail de outra pessoa)
   const email = doc.employee.emailCorporate.trim().toLowerCase();
   const byEmail = email ? people.filter((p) => p.email === email) : [];
-  if (byEmail.length === 1) return { id: byEmail[0].id, inPortal: true, person: byEmail[0] };
-  const t = tokens(doc.employee.name);
-  const labels = [doc.employee.name, t.length > 1 ? `${t[0]} ${t[t.length - 1]}` : ''].filter(Boolean);
+  if (byEmail.length === 1) {
+    if (namesCompatible(paper, byEmail[0].name)) return { id: byEmail[0].id, inPortal: true, person: byEmail[0] };
+    conflict = `O e-mail do documento (${email}) pertence a "${byEmail[0].name}" no Portal, outro nome — vínculo não feito`;
+  }
+  // 2) nome completo ou primeiro+último nome → também exige nomes compatíveis (evita "Marcelo Silva" = "Marcelo Silva")
+  const t = tokens(paper);
+  const labels = [paper, t.length > 1 ? `${t[0]} ${t[t.length - 1]}` : ''].filter(Boolean);
   for (const l of labels) {
     const r = resolveLabel(l, people, links);
-    if (r.kind === 'person') return { id: r.person.id, inPortal: true, person: r.person };
+    if (r.kind !== 'person') continue;
+    if (namesCompatible(paper, r.person.name)) return { id: r.person.id, inPortal: true, person: r.person };
+    conflict = conflict ?? `O nome parece o de "${r.person.name}" no Portal, mas os nomes não conferem — vínculo não feito`;
   }
-  return { id: `manual:${norm(doc.employee.name)}`, inPortal: false, person: null };
+  return { id: `manual:${norm(paper)}`, inPortal: false, person: null, conflict };
 }
 
 function snapshot(doc: LegacyDoc['employee'], p: Person | null): EmployeeSnap {
   return {
-    name: p?.name || doc.name, position: doc.position || p?.position || '', department: doc.department || p?.department || '',
+    name: doc.name || p?.name || '', position: doc.position || p?.position || '', department: doc.department || p?.department || '',
     phonePersonal: doc.phonePersonal || p?.phone || '', phoneCorporate: doc.phoneCorporate,
     emailPersonal: doc.emailPersonal, emailCorporate: doc.emailCorporate || p?.email || '',
   };
@@ -210,7 +220,8 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
 
   const link = (e: LegacyDoc['items'][number]): TermItem => {
     const hit = [e.serie, ...e.serie.split(/[\/,;\s]+/)].filter(usableKey).map((s) => invIdx.get(keyOf(s))).find((l) => l?.length === 1);
-    return { ...e, itemId: hit ? hit[0].id : null };
+    const inv = hit?.[0];
+    return { ...e, itemId: inv && sameKind(e, inv) ? inv.id : null };
   };
 
   const rows: PlanRow[] = [];
@@ -231,6 +242,7 @@ export async function buildPlan(src: Source = source()): Promise<{ rows: PlanRow
     const review: string[] = [];
     if (w.approx) review.push('Sem data no documento — usada a data do arquivo');
     if (!w.person.inPortal) review.push('Funcionário não encontrado no Portal (vínculo só pelo nome)');
+    if ((w.person as { conflict?: string }).conflict) review.push((w.person as { conflict?: string }).conflict!);
     const fileTokens = meaningful(nameFromFile(w.ref.name));
     if (fileTokens.length && !nameScore(fileTokens, w.doc.employee.name)) review.push(`O nome do arquivo (${nameFromFile(w.ref.name)}) não bate com o nome dentro do documento — o arquivo provavelmente foi reaproveitado`);
     if (!items.length) review.push('Nenhum equipamento preenchido no documento');

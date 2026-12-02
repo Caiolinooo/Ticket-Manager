@@ -7,6 +7,10 @@ export interface Person {
   department: string;
   phone: string;
   active: boolean;
+  /** ACTIVE; DISMISSED = RH do Portal marca "Desligado"; DEACTIVATED = conta desativada sem informação do RH */
+  status: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED';
+  /** AAAA-MM-DD, quando o RH informou */
+  dismissedAt: string | null;
   hasSignature: boolean;
 }
 
@@ -17,6 +21,14 @@ export type Resolution =
   | { kind: 'ignored' }
   | { kind: 'ambiguous'; candidates: Person[] }
   | { kind: 'none' };
+
+export type PortalState = { state: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null };
+
+/** Situação da pessoa no Portal: ausente = não há cadastro (ex.: removido depois do desligamento). */
+export function portalState(personId: string, people: Person[]): PortalState {
+  const p = people.find((x) => x.id === personId);
+  return p ? { state: p.status, dismissedAt: p.dismissedAt } : { state: 'ABSENT', dismissedAt: null };
+}
 
 export const norm = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
@@ -83,6 +95,7 @@ export function suggest(label: string, people: Person[], limit = 3): Person[] {
       return { p, score: Math.max(sim, contained ? 0.85 : 0) + (p.active ? 0.05 : 0) };
     })
     .filter((x) => x.score >= 0.7)
+    .filter((x) => lt.length < 2 || lt.every((t) => tokens(x.p.name).some((n) => n === t || n.startsWith(t) || (t.length > 3 && distance(t, n) <= 1))))
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map((x) => x.p);

@@ -7,7 +7,7 @@ import { loadLinks } from '@/lib/terms/service';
 
 export const dynamic = 'force-dynamic';
 
-const brief = (p: { id: string; name: string; email: string; position: string; active: boolean }) => ({ id: p.id, name: p.name, email: p.email, position: p.position, active: p.active });
+const brief = (p: { id: string; name: string; email: string; position: string; active: boolean; status: string }) => ({ id: p.id, name: p.name, email: p.email, position: p.position, active: p.active, status: p.status });
 
 /** Nomes do campo "Usuário" da planilha que ainda não casam com um funcionário do Portal, com sugestões. */
 export async function GET() {

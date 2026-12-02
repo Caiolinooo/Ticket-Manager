@@ -27,7 +27,7 @@ export async function GET(request: Request) {
       .filter((p) => norm(`${p.name} ${p.email}`).includes(term))
       .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, 'pt-BR'))
       .slice(0, 20)
-      .map((p) => ({ id: p.id, name: p.name, email: p.email, position: p.position, department: p.department, active: p.active }));
+      .map((p) => ({ id: p.id, name: p.name, email: p.email, position: p.position, department: p.department, active: p.active, status: p.status }));
     return NextResponse.json({ success: true, people: hits });
   } catch (e) {
     return fail(e);

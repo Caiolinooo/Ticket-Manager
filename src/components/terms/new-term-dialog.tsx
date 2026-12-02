@@ -5,7 +5,7 @@ import { X } from 'lucide-react';
 import { ReturnPicker, type ReturnChoice } from './return-picker';
 import { api, type Term } from './types';
 
-interface PersonHit { id: string; name: string; email: string; position: string; department: string; active: boolean }
+interface PersonHit { id: string; name: string; email: string; position: string; department: string; active: boolean; status?: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' }
 interface InvItem { id: string; sheet: string; type: string; brand: string; model: string; serial: string; assetName: string; assignedTo: string }
 
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[var(--acc)]';
@@ -83,7 +83,7 @@ export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Te
                   <ul className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-[#243049] bg-[#0f1627] shadow-xl">
                     {hits.map((p) => (
                       <li key={p.id}><button type="button" onClick={() => choose(p)} className="block w-full px-3 py-2 text-left text-sm text-slate-200 hover:bg-white/5">
-                        {p.name} {!p.active && <span className="text-xs text-slate-500">(inativo)</span>}<span className="block text-xs text-slate-500">{[p.position, p.department].filter(Boolean).join(' · ') || p.email}</span>
+                        {p.name} {!p.active && <span className="text-xs text-slate-500">({p.status === 'DISMISSED' ? 'desligado' : 'desativado'})</span>}<span className="block text-xs text-slate-500">{[p.position, p.department].filter(Boolean).join(' · ') || p.email}</span>
                       </button></li>
                     ))}
                   </ul>

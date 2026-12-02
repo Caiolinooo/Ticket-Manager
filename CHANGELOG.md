@@ -5,6 +5,22 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.2] - 2026-12-02
+
+### Added
+- **Situação do funcionário no Portal** em toda a aba Termos: selo **Desligado em dd/mm/aaaa** (situação "Desligado" do RH no Portal, com a data), **Desativado no Portal** (conta inativa sem informação do RH) ou **Fora do Portal** (sem cadastro). Lê apenas a situação e a data do desligamento — nenhum outro dado do RH. Filtro "Desligados / desativados / Fora do Portal / Só ativos".
+- Aba **Desligados com equipamento** no Rastrear (e contador no botão): equipamentos que a planilha ainda mostra com pessoas desligadas ou que constam em termo de entrega assinado sem devolução, do mais urgente (ainda com a pessoa) ao menos, com atalho **Registrar devolução**.
+- Visão **Por funcionário**: histórico de cada pessoa em ordem cronológica pela data da assinatura (entrega antes da própria devolução; em troca no mesmo dia, devolução antes da nova entrega), com a devolução ligada à entrega de origem. A mesma ordem vale no Rastrear.
+
+### Fixed
+- Vínculo errado na importação dos termos antigos: um e-mail ou nome parecido ligava o termo a outra pessoa (ex.: "Marcelo Quirino da Silva" ligado a "Marcelo Afonso Silva", cozinheiro desligado). Agora o vínculo com o Portal só vale se os nomes forem compatíveis (cada palavra do nome mais curto aparece no mais longo); o nome impresso no papel é sempre mantido. Termos antigos reimportados e leitura por IA reaplicada.
+- Equipamento só é ligado ao estoque quando o tipo confere (um número de série repetido entre notebook e celular não cruza mais) — também no rastreio.
+- Status "No estoque" / "Hoje com outra pessoa" renomeados para **Divergência: planilha mostra…**, que é o que significam quando a entrega não tem devolução nem repasse.
+- Sugestões da tela *Vínculos de usuários* não oferecem mais pessoas cujo nome do meio conflita.
+
+### Changed
+- `package.json` → **1.7.2**.
+
 ## [1.7.1] - 2026-12-02
 
 ### Added

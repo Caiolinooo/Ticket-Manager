@@ -1,6 +1,7 @@
 export interface Equip { itemId: string | null; equipamento: string; marca: string; modelo: string; serie: string; outros: string; obs: string }
 export interface Employee { name: string; position: string; department: string; phonePersonal: string; phoneCorporate: string; emailPersonal: string; emailCorporate: string }
 export interface Condition { perfeito: boolean; defeito: boolean; defeitoTexto: string; faltando: boolean; faltandoTexto: string }
+export interface PortalState { state: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null }
 export interface LegacyMeta { word?: string; pdf?: string; extraPdfs?: string[]; scan: boolean; approxDate: boolean; review: string[] }
 export interface TermEvent { at: string; by: string; text: string }
 
@@ -8,7 +9,7 @@ export interface Term {
   id: string; kind: 'DELIVERY' | 'RETURN'; status: 'DRAFT' | 'PENDING' | 'SIGNED' | 'CANCELED'; source: 'AUTO' | 'MANUAL' | 'LEGACY';
   parentId: string | null; portalUserId: string; employee: Employee; items: Equip[]; condition: Condition | null;
   eventDate: string; note: string | null; signedAt: string | null; signedVia: string | null; contentHash: string | null;
-  smbPath: string | null; signedMeta?: { legacy?: LegacyMeta } | null; events: TermEvent[]; createdByName: string | null; createdAt: string; hasSignature: boolean;
+  smbPath: string | null; signedMeta?: { legacy?: LegacyMeta } | null; person?: PortalState; events: TermEvent[]; createdByName: string | null; createdAt: string; hasSignature: boolean;
 }
 
 export const STATUS: Record<Term['status'], { label: string; tone: string }> = {

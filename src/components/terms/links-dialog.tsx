@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link2, Trash2, UserX, X } from 'lucide-react';
 import { api } from './types';
 
-interface Hit { id: string; name: string; email: string; position: string; active: boolean }
+interface Hit { id: string; name: string; email: string; position: string; active: boolean; status?: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' }
 interface Unresolved { label: string; count: number; suggestions: Hit[] }
 interface Saved { id: string; label: string; ignored: boolean; person: Hit | null }
 
@@ -29,7 +29,7 @@ function Row({ u, onSave }: { u: Unresolved; onSave: (label: string, body: objec
       <ul className="mt-1.5 flex flex-wrap gap-1.5">
         {options.map((p) => (
           <li key={p.id}><button type="button" onClick={() => onSave(u.label, { portalUserId: p.id })} className="inline-flex items-center gap-1 rounded-full border border-[#2b3957] px-2.5 py-1 text-xs text-slate-200 transition hover:border-[var(--acc)]">
-            <Link2 className="h-3 w-3" /> {p.name}{!p.active && <span className="text-slate-500"> (inativo)</span>}</button></li>
+            <Link2 className="h-3 w-3" /> {p.name}{!p.active && <span className="text-slate-500"> ({p.status === 'DISMISSED' ? 'desligado' : 'desativado'})</span>}</button></li>
         ))}
         {!options.length && <li className="text-xs text-slate-500">{q.trim().length >= 2 ? 'Ninguém encontrado.' : 'Sem sugestão automática — busque pelo nome.'}</li>}
       </ul>

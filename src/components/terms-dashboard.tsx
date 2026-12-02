@@ -2,7 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, DatabaseBackup, FilePlus2, FileSignature, Link2, Route, Search } from 'lucide-react';
+import { GroupedTerms } from './terms/grouped-terms';
 import { LegacyDialog } from './terms/legacy-dialog';
+import { PersonBadge } from './terms/person-badge';
 import { TraceDialog } from './terms/trace-dialog';
 import { LinksDialog } from './terms/links-dialog';
 import { NewTermDialog } from './terms/new-term-dialog';
@@ -26,14 +28,18 @@ export function TermsDashboard() {
   const [returning, setReturning] = useState<Term | null>(null);
   const [tracing, setTracing] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [view, setView] = useState<'LIST' | 'PERSON'>('LIST');
+  const [who, setWho] = useState<'ALL' | 'OFF' | 'ABSENT' | 'ACTIVE'>('ALL');
+  const [offCount, setOffCount] = useState(0);
   const [origin, setOrigin] = useState<'ALL' | 'NEW' | 'LEGACY' | 'REVIEW'>('ALL');
   const [linking, setLinking] = useState(false);
   const [unresolved, setUnresolved] = useState(0);
 
   const load = useCallback(async () => {
     try {
-      const [t, l] = await Promise.all([api('/api/terms'), api('/api/terms/links')]);
+      const [t, l, o] = await Promise.all([api('/api/terms'), api('/api/terms/links'), api('/api/terms/trace?offboarding=1').catch(() => ({ rows: [] }))]);
       setTerms(t.terms); setAdmin(t.admin); setUnresolved(l.unresolved.length); setError('');
+      setOffCount((o.rows as Array<{ hold: string }>).filter((r) => r.hold === 'CURRENT' || r.hold === 'SHEET_ONLY').length);
     } catch (e) { setError((e as Error).message); } finally { setLoading(false); }
   }, []);
 
@@ -47,9 +53,10 @@ export function TermsDashboard() {
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return terms.filter((t) => (filter === 'ALL' || t.status === filter) && (kind === 'ALL' || t.kind === kind)
+      && (who === 'ALL' || (who === 'OFF' ? t.person?.state === 'DISMISSED' || t.person?.state === 'DEACTIVATED' : who === 'ABSENT' ? t.person?.state === 'ABSENT' : t.person?.state === 'ACTIVE'))
       && (origin === 'ALL' || (origin === 'NEW' ? t.source !== 'LEGACY' : origin === 'LEGACY' ? t.source === 'LEGACY' : !!legacyOf(t)?.review.length))
       && (!q || `${t.employee.name} ${t.employee.department} ${t.items.map((i) => `${i.equipamento} ${i.marca} ${i.modelo} ${i.serie}`).join(' ')}`.toLowerCase().includes(q)));
-  }, [terms, filter, kind, origin, search]);
+  }, [terms, filter, kind, origin, who, search]);
 
   const open = terms.find((t) => t.id === openId);
   const replace = (t: Term) => setTerms((list) => (list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list]));
@@ -64,7 +71,8 @@ export function TermsDashboard() {
           <p className="mt-1 text-xs text-slate-400">Entrega e devolução de equipamentos (AN-TI-002), preenchidos com os dados do Portal e do estoque.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button onClick={() => setTracing(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><Route className="h-3.5 w-3.5" /> Rastrear</button>
+          <button onClick={() => setTracing(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><Route className="h-3.5 w-3.5" /> Rastrear
+            {offCount > 0 && <span title="Equipamentos ainda com pessoas desligadas" className="rounded-full bg-rose-400 px-1.5 text-[10px] font-bold text-slate-950">{offCount}</span>}</button>
           {admin && <button onClick={() => setImporting(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><DatabaseBackup className="h-3.5 w-3.5" /> Importar termos antigos</button>}
           <button onClick={() => setLinking(true)} className="relative inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5">
             <Link2 className="h-3.5 w-3.5" /> Vínculos de usuários
@@ -87,8 +95,16 @@ export function TermsDashboard() {
         <select value={origin} onChange={(e) => setOrigin(e.target.value as typeof origin)} aria-label="Origem" className="rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 text-sm text-slate-100">
           <option value="ALL">Novos e antigos</option><option value="NEW">Só novos (portal)</option><option value="LEGACY">Só antigos (papel)</option><option value="REVIEW">Antigos para conferir</option>
         </select>
+        <select value={who} onChange={(e) => setWho(e.target.value as typeof who)} aria-label="Funcionário" className="rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 text-sm text-slate-100">
+          <option value="ALL">Todos os funcionários</option><option value="OFF">Desligados / desativados</option><option value="ABSENT">Fora do Portal</option><option value="ACTIVE">Só ativos</option>
+        </select>
       </div>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div role="group" aria-label="Visualização" className="mr-2 inline-flex overflow-hidden rounded-lg border border-[#243049] text-xs">
+          {([['LIST', 'Lista'], ['PERSON', 'Por funcionário']] as const).map(([k, l]) => (
+            <button key={k} type="button" aria-pressed={view === k} onClick={() => setView(k)} className={`px-3 py-1 transition ${view === k ? 'bg-[color-mix(in_srgb,var(--acc)_20%,transparent)] text-slate-50' : 'text-slate-400 hover:text-slate-200'}`}>{l}</button>
+          ))}
+        </div>
         {FILTERS.map(([k, l]) => (
           <button key={k} type="button" aria-pressed={filter === k} onClick={() => setFilter(k)}
             className={`rounded-lg border px-3 py-1 text-xs transition ${filter === k ? 'border-[var(--acc)] bg-[color-mix(in_srgb,var(--acc)_16%,transparent)] text-slate-50' : 'border-[#243049] text-slate-400 hover:text-slate-200'}`}>{l} <span className="opacity-60">{counts[k]}</span></button>
@@ -101,6 +117,8 @@ export function TermsDashboard() {
           <p className="text-sm text-slate-300">{terms.length ? 'Nenhum termo com esses filtros.' : 'Ainda não há termos.'}</p>
           <p className="mt-1 text-xs text-slate-500">{terms.length ? '' : 'Quando um equipamento for atribuído a um funcionário no estoque, o rascunho aparece aqui. Você também pode criar um à mão.'}</p>
         </div>
+      ) : view === 'PERSON' ? (
+        <GroupedTerms terms={visible} onOpen={setOpenId} />
       ) : (
         <ul className="grid gap-2.5 md:grid-cols-2">
           {visible.map((t) => {
@@ -115,6 +133,7 @@ export function TermsDashboard() {
                     </div>
                     <span className="shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium" style={{ color: st.tone, borderColor: `${st.tone}55`, background: `${st.tone}1a` }}>{st.label}</span>
                   </div>
+                  {t.person && t.person.state !== 'ACTIVE' && <p className="mt-1.5"><PersonBadge person={t.person} /></p>}
                   <p className="mt-2 truncate text-sm text-slate-300">{t.items.map((i) => `${i.equipamento} ${i.modelo}`.trim()).join(' · ')}</p>
                   <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
                     <span className="rounded border border-[#2b3957] px-1.5 text-slate-300">{KIND_LABEL[t.kind]}</span>
@@ -133,7 +152,7 @@ export function TermsDashboard() {
       {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
       {signing && <SignDialog term={signing} owner={false} portalSignature={false} onClose={() => setSigning(null)} onSigned={(t) => { replace(t); setSigning(null); void load(); }} />}
       {(creating || returning) && <NewTermDialog terms={terms} preset={returning} onClose={() => { setCreating(false); setReturning(null); }} onCreated={(t) => { replace(t); setCreating(false); setReturning(null); setOpenId(t.id); }} />}
-      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} />}
+      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} onReturn={(id) => { const t = terms.find((x) => x.id === id); if (t) { setTracing(false); setReturning(t); } }} />}
       {importing && <LegacyDialog onClose={() => setImporting(false)} onImported={() => void load()} />}
       {linking && <LinksDialog onClose={() => setLinking(false)} onChanged={() => void load()} />}
     </div>

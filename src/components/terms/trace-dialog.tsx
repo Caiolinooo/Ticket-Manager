@@ -1,13 +1,15 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Boxes, Search, User, X } from 'lucide-react';
-import { HOLD_TONE, KIND_LABEL, api, fmtDate, type ItemStatus } from './types';
+import { ArrowRight, Boxes, Search, Undo2, User, X } from 'lucide-react';
+import { PersonBadge } from './person-badge';
+import { HOLD_TONE, KIND_LABEL, api, fmtDate, type ItemStatus, type PortalState } from './types';
 
 interface TItem { equipamento: string; marca: string; modelo: string; serie: string; status: ItemStatus | null }
 interface TTerm { id: string; kind: 'DELIVERY' | 'RETURN'; status: string; legacy: boolean; signedVia: string | null; date: string; personId: string; personName: string; review: string[]; items: TItem[] }
-interface PersonTrace { personId: string; name: string; inPortal: boolean; active: boolean | null; terms: TTerm[]; current: Array<{ id: string; label: string; covered: boolean }> }
+interface PersonTrace { personId: string; name: string; inPortal: boolean; active: boolean | null; portal: PortalState; terms: TTerm[]; current: Array<{ id: string; label: string; covered: boolean }> }
 interface EquipTrace { key: string; label: string; holder: string; inStock: boolean; terms: TTerm[]; moves: Array<{ at: string; by: string; from: string; to: string; source: string }> }
+interface OffRow { personId: string; personName: string; state: 'DISMISSED' | 'DEACTIVATED' | 'ABSENT'; dismissedAt: string | null; termId: string | null; label: string; hold: string; detail: string }
 interface Gap { id: string; label: string; holder: string; personId: string; personName: string }
 
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] py-2 pl-9 pr-3 text-sm text-slate-100 outline-none focus:border-[var(--acc)]';
@@ -32,8 +34,9 @@ function Line({ t, who, onOpen }: { t: TTerm; who: boolean; onOpen: (id: string)
   );
 }
 
-export function TraceDialog({ onClose, onOpenTerm }: { onClose: () => void; onOpenTerm: (id: string) => void }) {
-  const [tab, setTab] = useState<'search' | 'gaps'>('search');
+export function TraceDialog({ onClose, onOpenTerm, onReturn }: { onClose: () => void; onOpenTerm: (id: string) => void; onReturn: (termId: string) => void }) {
+  const [tab, setTab] = useState<'search' | 'gaps' | 'off'>('search');
+  const [off, setOff] = useState<OffRow[] | null>(null);
   const [q, setQ] = useState('');
   const [people, setPeople] = useState<PersonTrace[]>([]);
   const [equipment, setEquipment] = useState<EquipTrace[]>([]);
@@ -55,6 +58,16 @@ export function TraceDialog({ onClose, onOpenTerm }: { onClose: () => void; onOp
     api('/api/terms/trace?gaps=1').then((r) => setGaps(r.gaps)).catch((e) => setError(e.message));
   }, [tab, gaps]);
 
+  useEffect(() => {
+    if (tab !== 'off' || off) return;
+    api('/api/terms/trace?offboarding=1').then((r) => setOff(r.rows)).catch((e) => setError(e.message));
+  }, [tab, off]);
+
+  const offByPerson = (off ?? []).reduce<Record<string, OffRow[]>>((m, r) => { (m[r.personId] ??= []).push(r); return m; }, {});
+  const HOLD_NOTE: Record<string, { label: string; tone: string }> = {
+    CURRENT: { label: 'Ainda com a pessoa (planilha)', tone: '#fb7185' }, SHEET_ONLY: { label: 'Planilha mostra com a pessoa, sem termo', tone: '#fb7185' },
+    MOVED: { label: 'Sem devolução registrada', tone: '#fbbf24' }, IN_STOCK: { label: 'Voltou ao estoque sem termo de devolução', tone: '#38bdf8' }, NOT_IN_STOCK: { label: 'Fora do estoque atual', tone: '#94a3b8' },
+  };
   const searched = q.trim().length >= 2;
   const byPerson = (gaps ?? []).reduce<Record<string, Gap[]>>((m, g) => { (m[g.personName] ??= []).push(g); return m; }, {});
 
@@ -69,9 +82,9 @@ export function TraceDialog({ onClose, onOpenTerm }: { onClose: () => void; onOp
           <button type="button" onClick={onClose} aria-label="Fechar" className="text-slate-400 hover:text-slate-200"><X className="h-5 w-5" /></button>
         </div>
         <div className="flex gap-1.5 border-b border-[#243049] px-4 pt-3">
-          {([['search', 'Buscar'], ['gaps', 'Em uso sem termo']] as const).map(([k, l]) => (
+          {([['search', 'Buscar'], ['off', 'Desligados com equipamento'], ['gaps', 'Em uso sem termo']] as const).map(([k, l]) => (
             <button key={k} type="button" aria-pressed={tab === k} onClick={() => setTab(k)} className={`rounded-t-lg border-b-2 px-3 pb-2 text-sm transition ${tab === k ? 'border-[var(--acc)] text-slate-50' : 'border-transparent text-slate-500 hover:text-slate-200'}`}>
-              {l}{k === 'gaps' && gaps ? <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">{gaps.length}</span> : null}
+              {l}{k === 'gaps' && gaps ? <span className="ml-1.5 rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">{gaps.length}</span> : null}{k === 'off' && off ? <span className="ml-1.5 rounded-full bg-rose-400 px-1.5 text-[10px] font-bold text-slate-950">{off.length}</span> : null}
             </button>
           ))}
         </div>
@@ -91,8 +104,7 @@ export function TraceDialog({ onClose, onOpenTerm }: { onClose: () => void; onOp
               {people.map((p) => (
                 <section key={p.personId} className="mb-5 rounded-xl border border-[#243049] bg-[#131b2e] p-3">
                   <h4 className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-100"><User className="h-4 w-4 text-[var(--acc)]" /> {p.name}
-                    {!p.inPortal && <span className="rounded border border-[#2b3957] px-1.5 text-[10px] font-normal text-slate-400">fora do Portal</span>}
-                    {p.active === false && <span className="rounded border border-[#2b3957] px-1.5 text-[10px] font-normal text-slate-400">inativo</span>}
+                    <PersonBadge person={p.portal} />
                   </h4>
                   {!!p.current.length && (
                     <p className="mt-2 text-xs text-slate-400">Hoje com a pessoa (planilha): {p.current.map((c) => <span key={c.id} className={`mr-2 inline-block ${c.covered ? '' : 'text-amber-300'}`}>{c.label}{c.covered ? '' : ' — sem termo'}</span>)}</p>
@@ -123,6 +135,31 @@ export function TraceDialog({ onClose, onOpenTerm }: { onClose: () => void; onOp
                 </section>
               ))}
             </>
+          )}
+
+          {tab === 'off' && (
+            !off ? <p className="py-8 text-center text-sm text-slate-500">Cruzando Portal, planilha e termos…</p>
+              : !off.length ? <p className="py-8 text-center text-sm text-slate-300">Nenhum equipamento consta com pessoas desligadas ou desativadas.</p>
+                : (
+                  <>
+                    <p className="mb-3 text-xs text-slate-400">Pessoas <b>desligadas</b> (situação do RH no Portal), <b>desativadas</b> ou fora do Portal que ainda aparecem com equipamento, na planilha de hoje ou num termo de entrega assinado sem devolução. Os mais urgentes (ainda com a pessoa) vêm primeiro.</p>
+                    <ul className="space-y-3">
+                      {Object.values(offByPerson).map((list) => (
+                        <li key={list[0].personId} className="rounded-xl border border-[#243049] bg-[#131b2e] p-3">
+                          <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-100">{list[0].personName}<PersonBadge person={{ state: list[0].state, dismissedAt: list[0].dismissedAt }} /></p>
+                          <ul className="mt-2 space-y-1.5">
+                            {list.map((r, i) => (
+                              <li key={i} className="flex flex-wrap items-start justify-between gap-2 text-xs">
+                                <span className="min-w-0"><span className="text-slate-200">{r.label}</span><span className="ml-2 font-medium" style={{ color: HOLD_NOTE[r.hold]?.tone }}>{HOLD_NOTE[r.hold]?.label}</span><span className="block text-slate-500">{r.detail}</span></span>
+                                {r.termId && <button type="button" onClick={() => onReturn(r.termId!)} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--acc)]/50 px-2 py-1 text-[var(--acc)] hover:bg-[var(--acc)]/10"><Undo2 className="h-3 w-3" /> Registrar devolução</button>}
+                              </li>
+                            ))}
+                          </ul>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )
           )}
 
           {tab === 'gaps' && (
