@@ -19,7 +19,8 @@ export async function GET(request: Request) {
     }
     const me = await findPersonByEmail(auth.user.email);
     const personId = auth.user.portalUserId || me?.id;
-    const terms = personId ? await listTerms({ personId, excludeDraft: true }) : [];
+    const own = personId ? await listTerms({ personId, excludeDraft: true }) : [];
+    const terms = own.map((t) => ({ ...t, signedMeta: t.source === 'LEGACY' ? { legacy: { pdf: !!(t.signedMeta as { legacy?: { pdf?: string } } | null)?.legacy?.pdf } } : null }));
     return NextResponse.json({ success: true, terms, admin: false, portalSignature: portalSignatureEnabled() && !!me?.hasSignature });
   } catch (e) {
     return fail(e);
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
     const term = await createTerm({
       kind: b.kind as TermKind, personId: b.personId || undefined, manualName: b.manualName || undefined,
       itemIds: Array.isArray(b.itemIds) ? b.itemIds : [], parentId: b.parentId || undefined,
+      parentItems: Array.isArray(b.parentItems) ? b.parentItems.filter((n: unknown) => Number.isInteger(n)) : undefined,
       eventDate: b.eventDate ? new Date(b.eventDate) : undefined, note: b.note || undefined, condition: b.condition,
       source: 'MANUAL', actor: { id: auth.user.id, name: auth.user.name },
     });

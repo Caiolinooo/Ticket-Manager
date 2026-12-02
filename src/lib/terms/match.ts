@@ -20,7 +20,7 @@ export type Resolution =
 
 export const norm = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const tokens = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+export const tokens = (v: string) => v.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
 /** Chaves pelas quais a pessoa pode ser reconhecida no campo "Usuário" da planilha. */
 function keysOf(p: Person): { email: string; names: string[] } {
@@ -56,7 +56,7 @@ export function resolveLabel(label: string, people: Person[], links: Map<string,
   return { kind: 'none' };
 }
 
-function distance(a: string, b: string): number {
+export function distance(a: string, b: string): number {
   const m = a.length, n = b.length;
   if (!m || !n) return Math.max(m, n);
   let prev = Array.from({ length: n + 1 }, (_, j) => j);

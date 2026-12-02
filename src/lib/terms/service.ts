@@ -18,6 +18,7 @@ export interface TermItem extends Equip { itemId: string | null }
 export interface TermEvent { at: string; by: string; text: string }
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
+const TZ = 'America/Sao_Paulo';
 const TEMPLATE = process.env.TERMO_TEMPLATE_PATH || path.join(process.cwd(), 'templates', 'AN-TI-002-R0.docx');
 
 /* ───────────── vínculos e dados do inventário ───────────── */
@@ -83,7 +84,7 @@ export async function listTerms(filter: { status?: string; kind?: string; person
       ...(filter.personId ? { portalUserId: filter.personId } : {}),
     },
     omit: NO_PNG,
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ eventDate: 'desc' }, { createdAt: 'desc' }],
     take: 500,
   });
   return rows.map((r) => toView(r));
@@ -109,6 +110,8 @@ export interface CreateInput {
   personId?: string;
   manualName?: string;
   itemIds: string[];
+  /** devolução: posições dos equipamentos no termo de entrega (serve para itens que não estão no estoque) */
+  parentItems?: number[];
   parentId?: string;
   eventDate?: Date;
   note?: string;
@@ -118,6 +121,7 @@ export interface CreateInput {
 }
 
 export async function createTerm(input: CreateInput) {
+  if (input.kind === 'RETURN') return createReturn(input);
   if (!input.itemIds.length) throw new Error('Escolha ao menos um equipamento');
   let portalUserId: string;
   let employee: EmployeeSnap;
@@ -134,16 +138,45 @@ export async function createTerm(input: CreateInput) {
 
   const rows = await prisma.inventoryItem.findMany({ where: { id: { in: input.itemIds } } });
   if (!rows.length) throw new Error('Equipamentos não encontrados no estoque');
-  if (input.kind === 'RETURN' && !input.parentId) throw new Error('A devolução precisa apontar para o termo de entrega');
 
   const term = await prisma.responsibilityTerm.create({
     data: {
-      kind: input.kind, status: 'DRAFT', source: input.source, parentId: input.parentId ?? null, portalUserId,
+      kind: 'DELIVERY', status: 'DRAFT', source: input.source, parentId: null, portalUserId,
       employee: json(employee), items: json(rows.map(equipFromItem)),
-      condition: input.kind === 'RETURN' ? json(input.condition ?? { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' }) : undefined,
       eventDate: input.eventDate ?? new Date(), note: input.note || null,
       createdById: input.actor.id ?? null, createdByName: input.actor.name,
       events: json([{ at: new Date().toISOString(), by: input.actor.name, text: input.source === 'AUTO' ? 'Rascunho criado automaticamente' : 'Termo criado' }]),
+    },
+    omit: NO_PNG,
+  });
+  return toView(term);
+}
+
+/** Devolução: sempre parte de um termo de entrega assinado (novo ou importado do arquivo antigo). */
+async function createReturn(input: CreateInput) {
+  if (!input.parentId) throw new Error('A devolução precisa apontar para o termo de entrega');
+  const parent = await getTermRow(input.parentId);
+  if (parent.kind !== 'DELIVERY' || parent.status !== 'SIGNED') throw new Error('A devolução só pode partir de um termo de entrega assinado');
+  const delivered = itemsOf(parent);
+  const picked = delivered.filter((it, n) => input.parentItems?.includes(n) || (it.itemId && input.itemIds.includes(it.itemId)));
+  if (!picked.length) throw new Error('Escolha ao menos um equipamento');
+
+  const earlier = await prisma.responsibilityTerm.findMany({ where: { parentId: parent.id, status: { not: 'CANCELED' } }, omit: NO_PNG });
+  const gone = new Set(earlier.flatMap((r) => itemsOf(r)).map((i) => (i.itemId ? `id:${i.itemId}` : `s:${norm(i.serie)}:${norm(i.equipamento)}`)));
+  const fresh = picked.filter((i) => !gone.has(i.itemId ? `id:${i.itemId}` : `s:${norm(i.serie)}:${norm(i.equipamento)}`));
+  if (!fresh.length) throw new Error('Esses equipamentos já constam em outro termo de devolução');
+
+  // termo antigo: usa os dados que estavam no papel; termo novo: dados atuais do Portal
+  const person = parent.source === 'LEGACY' ? null : await getPerson(parent.portalUserId);
+  const employee = person ? snapshotEmployee(person) : (parent.employee as unknown as EmployeeSnap);
+  const term = await prisma.responsibilityTerm.create({
+    data: {
+      kind: 'RETURN', status: 'DRAFT', source: input.source, parentId: parent.id, portalUserId: parent.portalUserId,
+      employee: json(employee), items: json(fresh),
+      condition: json(input.condition ?? { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' }),
+      eventDate: input.eventDate ?? new Date(), note: input.note || null,
+      createdById: input.actor.id ?? null, createdByName: input.actor.name,
+      events: json([{ at: new Date().toISOString(), by: input.actor.name, text: `${input.source === 'AUTO' ? 'Rascunho criado automaticamente' : 'Termo criado'}${parent.source === 'LEGACY' ? ' a partir do termo antigo' : ''} (entrega de ${parent.eventDate.toLocaleDateString('pt-BR', { timeZone: TZ })})` }]),
     },
     omit: NO_PNG,
   });
@@ -161,7 +194,7 @@ async function addItemTo(term: ResponsibilityTerm, itemId: string, by: string) {
 }
 
 async function onRelease(itemId: string, person: Person, by: string) {
-  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, status: { not: 'CANCELED' } }, orderBy: { createdAt: 'desc' } });
+  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, status: { not: 'CANCELED' } }, orderBy: { eventDate: 'desc' } });
   // ainda não assinado: tira o item do rascunho de entrega
   for (const t of terms.filter((x) => x.kind === 'DELIVERY' && open(x) && itemsOf(x).some((i) => i.itemId === itemId))) {
     const left = itemsOf(t).filter((i) => i.itemId !== itemId);
@@ -215,7 +248,8 @@ export interface PatchInput {
 
 export async function patchTerm(id: string, patch: PatchInput, actor: SessionUser) {
   const t = await getTermRow(id);
-  if (!open(t)) throw new Error('Termo já assinado ou cancelado não pode ser editado');
+  const legacyAdmin = t.source === 'LEGACY' && t.status === 'SIGNED' && isAdminRole(actor.role);
+  if (!open(t) && !legacyAdmin) throw new Error('Termo já assinado ou cancelado não pode ser editado');
   const data: Prisma.ResponsibilityTermUpdateInput = {};
   if (patch.employee) data.employee = json({ ...(t.employee as object), ...patch.employee });
   if (patch.items) {
@@ -232,10 +266,11 @@ export async function patchTerm(id: string, patch: PatchInput, actor: SessionUse
   }
   if (patch.note !== undefined) data.note = patch.note || null;
   if (patch.release) {
+    if (legacyAdmin) throw new Error('Termo antigo já está assinado');
     if (t.status !== 'DRAFT') throw new Error('Só rascunhos podem ser liberados para assinatura');
     data.status = 'PENDING';
   }
-  await log(id, actor.name, patch.release ? 'Liberado para assinatura do funcionário' : 'Dados editados', data);
+  await log(id, actor.name, patch.release ? 'Liberado para assinatura do funcionário' : legacyAdmin ? 'Dados do termo antigo corrigidos' : 'Dados editados', data);
   return toView(await getTermRow(id));
 }
 

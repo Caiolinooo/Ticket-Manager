@@ -1,6 +1,6 @@
 import { execFile } from 'child_process';
 import { createHash } from 'crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -109,6 +109,52 @@ export async function putFile(buffer: Buffer, remotePath: string): Promise<void>
       });
     }
     await smb([`put "${local}" "${remotePath}"`], tmp);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+export interface RemoteEntry { name: string; size: number; mtime: Date; dir: boolean }
+
+const LS_LINE = /^ {2}(.+?)\s+([A-Za-z]{1,8})\s+(\d+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4})\s*$/;
+
+/** Lista os arquivos de uma pasta do compartilhamento (ignora "." e "..", e os temporários "~$" do Word). */
+export async function listDir(dir: string): Promise<RemoteEntry[]> {
+  if (/["\\;]/.test(dir)) throw new Error(`Caminho SMB inválido: ${dir}`);
+  const out = await smb([`ls "${dir}/*"`]);
+  const entries: RemoteEntry[] = [];
+  for (const line of out.split('\n')) {
+    const m = line.match(LS_LINE);
+    if (!m || m[1] === '.' || m[1] === '..' || m[1].startsWith('~$') || m[1] === 'Thumbs.db') continue;
+    entries.push({ name: m[1], size: Number(m[3]), mtime: new Date(m[4]), dir: m[2].includes('D') });
+  }
+  return entries;
+}
+
+/** Baixa de uma vez (uma sessão SMB) todos os arquivos de uma pasta com a extensão dada. */
+export async function downloadDir(dir: string, ext: string): Promise<Map<string, Buffer>> {
+  if (/["\\;]/.test(dir) || !/^[a-z0-9]+$/i.test(ext)) throw new Error(`Caminho SMB inválido: ${dir}`);
+  const tmp = await mkdtemp(join(tmpdir(), 'tm-smb-'));
+  try {
+    const dest = join(tmp, 'files');
+    await mkdir(dest);
+    await smb(['prompt OFF', `cd "${dir}"`, `lcd "${dest}"`, `mget *.${ext}`], tmp);
+    const out = new Map<string, Buffer>();
+    for (const name of await readdir(dest)) if (!name.startsWith('~$')) out.set(name, await readFile(join(dest, name)));
+    return out;
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Baixa um arquivo qualquer do compartilhamento. */
+export async function getFile(remotePath: string): Promise<Buffer> {
+  if (/["\\;]/.test(remotePath)) throw new Error(`Caminho SMB inválido: ${remotePath}`);
+  const tmp = await mkdtemp(join(tmpdir(), 'tm-smb-'));
+  try {
+    const local = join(tmp, 'dl.bin');
+    await smb([`get "${remotePath}" "${local}"`], tmp);
+    return await readFile(local);
   } finally {
     await rm(tmp, { recursive: true, force: true });
   }

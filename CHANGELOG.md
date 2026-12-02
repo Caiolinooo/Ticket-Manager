@@ -5,6 +5,21 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.7.0] - 2026-12-02
+
+### Added
+- **Importação dos termos antigos** (botão *Importar termos antigos*, só administrador): lê os Words (`2 - ... (word)`) e PDFs escaneados (`1 - ...` e `3 - ... Devolução`) que a TI já guarda na pasta de rede. O Word é lido campo a campo (colaborador, equipamentos, data) e vira um termo de **entrega assinado em papel**; o PDF escaneado fica anexado. A pessoa é identificada pelo nome escrito *dentro* do documento (arquivos reaproveitados como modelo não confundem), pareando Word e PDF por pessoa e data. CPF do papel **não** é importado.
+- PDFs de devolução (manuscritos, sem texto) viram termos de **devolução** ligados à entrega anterior, com data do arquivo e equipamentos deduzidos, sempre marcados **"conferir"**. A importação é idempotente (cada arquivo tem uma chave) e mostra uma prévia antes de gravar; nenhum arquivo da rede é alterado.
+- **Devolução a partir de qualquer termo de entrega**, inclusive os antigos: botão *Registrar devolução* na gaveta do termo e fluxo *Novo termo → Devolução* por busca de nome/série. Itens que não estão no estoque também podem ser devolvidos; item já devolvido é bloqueado.
+- **Rastreio** (botão *Rastrear*): por pessoa ou por equipamento (série, asset, IMEI, modelo), mostra a linha do tempo de todos os termos cruzada com o estoque de hoje e as mudanças de usuário registradas na planilha. Cada equipamento de uma entrega mostra sua situação: devolvido, com a pessoa hoje, passou para outra pessoa, hoje com outra pessoa, no estoque ou fora do estoque atual.
+- Aba **Em uso sem termo**: equipamentos que a planilha mostra com um funcionário do Portal mas sem termo de entrega vigente.
+- Filtro de origem (novos / antigos / antigos para conferir) e selo "antigo · papel" na lista; o administrador pode corrigir dados de termos antigos (fica no histórico). Termos antigos baixam o **arquivo original** (PDF escaneado ou Word), nunca um documento regerado; o funcionário vê os seus em "Meus termos".
+
+### Changed
+- Lista de termos ordenada pela data do termo; a devolução automática escolhe a entrega mais recente que contém o equipamento.
+- `smb.ts`: `listDir`, `downloadDir` e `getFile`. Variável opcional `TERMOS_LEGACY_LOCAL_DIR` (somente testes).
+- `package.json` → **1.7.0**.
+
 ## [1.6.0] - 2026-12-02
 
 ### Added

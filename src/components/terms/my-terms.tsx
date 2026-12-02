@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Download, FileSignature, PenLine } from 'lucide-react';
 import { SignDialog } from './sign-dialog';
-import { KIND_LABEL, api, fmt, type Term } from './types';
+import { KIND_LABEL, api, fmt, legacyOf, type Term } from './types';
 
 /** Área do funcionário: termos liberados para assinatura e os já assinados. */
 export function MyTerms() {
@@ -43,8 +43,8 @@ export function MyTerms() {
         <ul className={`space-y-1.5 text-sm ${pending.length ? 'mt-3' : ''}`}>
           {signed.map((t) => (
             <li key={t.id} className="flex flex-wrap items-center justify-between gap-2 text-slate-300">
-              <span className="flex min-w-0 items-center gap-2"><CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /><span className="truncate">{KIND_LABEL[t.kind]} · {t.items.map((i) => i.equipamento).join(', ')} · assinado {t.signedAt ? fmt(t.signedAt) : ''}</span></span>
-              <a href={`/api/terms/${t.id}/file?format=pdf&signature=1`} className="inline-flex items-center gap-1 text-xs text-[var(--acc)] hover:underline"><Download className="h-3.5 w-3.5" /> PDF assinado</a>
+              <span className="flex min-w-0 items-center gap-2"><CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /><span className="truncate">{KIND_LABEL[t.kind]} · {t.items.map((i) => i.equipamento).join(', ')} · {legacyOf(t) ? 'em papel' : 'assinado'} {t.signedAt ? (legacyOf(t) ? new Date(t.signedAt).toLocaleDateString('pt-BR') : fmt(t.signedAt)) : ''}</span></span>
+              {(!legacyOf(t) || legacyOf(t)?.pdf) && <a href={`/api/terms/${t.id}/file?format=pdf&signature=1`} className="inline-flex items-center gap-1 text-xs text-[var(--acc)] hover:underline"><Download className="h-3.5 w-3.5" /> {legacyOf(t) ? 'PDF escaneado' : 'PDF assinado'}</a>}
             </li>
           ))}
         </ul>

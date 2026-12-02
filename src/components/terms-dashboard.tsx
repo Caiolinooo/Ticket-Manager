@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FilePlus2, FileSignature, Link2, Search } from 'lucide-react';
+import { AlertTriangle, DatabaseBackup, FilePlus2, FileSignature, Link2, Route, Search } from 'lucide-react';
+import { LegacyDialog } from './terms/legacy-dialog';
+import { TraceDialog } from './terms/trace-dialog';
 import { LinksDialog } from './terms/links-dialog';
 import { NewTermDialog } from './terms/new-term-dialog';
 import { SignDialog } from './terms/sign-dialog';
 import { TermDrawer } from './terms/term-drawer';
-import { KIND_LABEL, STATUS, api, fmt, type Term } from './terms/types';
+import { KIND_LABEL, STATUS, api, fmt, legacyOf, type Term } from './terms/types';
 
 const FILTERS: [Term['status'] | 'ALL', string][] = [['ALL', 'Todos'], ['DRAFT', 'Rascunhos'], ['PENDING', 'Aguardando assinatura'], ['SIGNED', 'Assinados'], ['CANCELED', 'Cancelados']];
 
@@ -21,6 +23,10 @@ export function TermsDashboard() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [signing, setSigning] = useState<Term | null>(null);
   const [creating, setCreating] = useState(false);
+  const [returning, setReturning] = useState<Term | null>(null);
+  const [tracing, setTracing] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [origin, setOrigin] = useState<'ALL' | 'NEW' | 'LEGACY' | 'REVIEW'>('ALL');
   const [linking, setLinking] = useState(false);
   const [unresolved, setUnresolved] = useState(0);
 
@@ -41,8 +47,9 @@ export function TermsDashboard() {
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
     return terms.filter((t) => (filter === 'ALL' || t.status === filter) && (kind === 'ALL' || t.kind === kind)
+      && (origin === 'ALL' || (origin === 'NEW' ? t.source !== 'LEGACY' : origin === 'LEGACY' ? t.source === 'LEGACY' : !!legacyOf(t)?.review.length))
       && (!q || `${t.employee.name} ${t.employee.department} ${t.items.map((i) => `${i.equipamento} ${i.marca} ${i.modelo} ${i.serie}`).join(' ')}`.toLowerCase().includes(q)));
-  }, [terms, filter, kind, search]);
+  }, [terms, filter, kind, origin, search]);
 
   const open = terms.find((t) => t.id === openId);
   const replace = (t: Term) => setTerms((list) => (list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list]));
@@ -57,6 +64,8 @@ export function TermsDashboard() {
           <p className="mt-1 text-xs text-slate-400">Entrega e devolução de equipamentos (AN-TI-002), preenchidos com os dados do Portal e do estoque.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <button onClick={() => setTracing(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><Route className="h-3.5 w-3.5" /> Rastrear</button>
+          {admin && <button onClick={() => setImporting(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5"><DatabaseBackup className="h-3.5 w-3.5" /> Importar termos antigos</button>}
           <button onClick={() => setLinking(true)} className="relative inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/5">
             <Link2 className="h-3.5 w-3.5" /> Vínculos de usuários
             {unresolved > 0 && <span className="rounded-full bg-amber-400 px-1.5 text-[10px] font-bold text-slate-950">{unresolved}</span>}
@@ -74,6 +83,9 @@ export function TermsDashboard() {
         </div>
         <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} aria-label="Tipo" className="rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 text-sm text-slate-100">
           <option value="ALL">Entrega e devolução</option><option value="DELIVERY">Só entregas</option><option value="RETURN">Só devoluções</option>
+        </select>
+        <select value={origin} onChange={(e) => setOrigin(e.target.value as typeof origin)} aria-label="Origem" className="rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 text-sm text-slate-100">
+          <option value="ALL">Novos e antigos</option><option value="NEW">Só novos (portal)</option><option value="LEGACY">Só antigos (papel)</option><option value="REVIEW">Antigos para conferir</option>
         </select>
       </div>
       <div className="flex flex-wrap gap-1.5">
@@ -107,7 +119,9 @@ export function TermsDashboard() {
                   <p className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-500">
                     <span className="rounded border border-[#2b3957] px-1.5 text-slate-300">{KIND_LABEL[t.kind]}</span>
                     {t.source === 'AUTO' && <span>automático</span>}
-                    <span>{fmt(t.signedAt ?? t.createdAt)}</span>
+                    {t.source === 'LEGACY' && <span className="rounded border border-violet-400/40 px-1.5 text-violet-300">antigo · papel</span>}
+                    {!!legacyOf(t)?.review.length && <span className="inline-flex items-center gap-1 text-amber-300"><AlertTriangle className="h-3 w-3" /> conferir</span>}
+                    <span>{t.source === 'LEGACY' ? new Date(t.eventDate).toLocaleDateString('pt-BR') : fmt(t.signedAt ?? t.createdAt)}</span>
                   </p>
                 </button>
               </li>
@@ -116,9 +130,11 @@ export function TermsDashboard() {
         </ul>
       )}
 
-      {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} />}
+      {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
       {signing && <SignDialog term={signing} owner={false} portalSignature={false} onClose={() => setSigning(null)} onSigned={(t) => { replace(t); setSigning(null); void load(); }} />}
-      {creating && <NewTermDialog terms={terms} onClose={() => setCreating(false)} onCreated={(t) => { replace(t); setCreating(false); setOpenId(t.id); }} />}
+      {(creating || returning) && <NewTermDialog terms={terms} preset={returning} onClose={() => { setCreating(false); setReturning(null); }} onCreated={(t) => { replace(t); setCreating(false); setReturning(null); setOpenId(t.id); }} />}
+      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} />}
+      {importing && <LegacyDialog onClose={() => setImporting(false)} onImported={() => void load()} />}
       {linking && <LinksDialog onClose={() => setLinking(false)} onChanged={() => void load()} />}
     </div>
   );

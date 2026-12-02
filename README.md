@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.6.0  
+**Versão:** 1.7.0  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -160,6 +160,8 @@ Aba **Termos** do painel Admin (e bloco "Termos de responsabilidade" no Portal d
 - **Assinatura**: o funcionário assina no Portal do Cliente (assinatura cadastrada no Portal ou desenhada na tela) ou o TI coleta no próprio dispositivo. Fica registrado data, IP e um código de verificação; termo assinado é imutável.
 - **Exportar**: Word e PDF, com ou sem assinatura. O PDF exige LibreOffice no servidor (`apt install libreoffice-writer`; `LIBREOFFICE_BIN` opcional).
 - **Pasta de rede**: o termo assinado é copiado para `SMB_TERMOS_DIR` (`1 - ... (pdf)`, `2 - ... (word)`, `3 - ... Devolução (pdf)`), sem sobrescrever arquivos existentes.
+- **Termos antigos**: *Importar termos antigos* (admin) lê os Words/PDFs que já estão na pasta de rede e cria o histórico (entrega assinada em papel + PDF escaneado anexo; devoluções com data e itens deduzidos, marcadas "conferir"). É seguro repetir. Todo termo de entrega, antigo ou novo, serve de origem para a **devolução** (*Registrar devolução*).
+- **Rastreio**: *Rastrear* busca por pessoa ou equipamento (série, asset, IMEI, modelo) e mostra a linha do tempo dos termos cruzada com o estoque de hoje; a aba *Em uso sem termo* lista o que está com alguém sem termo vigente.
 - Requisitos: migration `prisma/migrations/20261202_terms/migration.sql`, `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` (só no servidor) para usar a assinatura cadastrada no Portal.
 
 ## Setup local
@@ -345,7 +347,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.6.0**)
-- Tags Git: `v1.6.0`, …
+- Semântico em `package.json` (atual: **1.7.0**)
+- Tags Git: `v1.7.0`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

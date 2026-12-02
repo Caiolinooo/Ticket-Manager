@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { fail } from '@/lib/inventory/http';
 import { requireUser } from '@/lib/terms/http';
+import { legacyOriginal } from '@/lib/terms/legacy';
 import { buildDoc, buildPdf, getTermRow, isOwner } from '@/lib/terms/service';
 
 export const dynamic = 'force-dynamic';
@@ -14,6 +15,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     const t = await getTermRow(id);
     if (!auth.operator && (!(await isOwner(auth.user, t)) || t.status === 'DRAFT')) return NextResponse.json({ success: false, error: 'Acesso negado' }, { status: 403 });
     const q = new URL(request.url).searchParams;
+    if (t.source === 'LEGACY') { // termo antigo: entrega o arquivo original (escaneado ou Word), nunca um documento regerado
+      const orig = await legacyOriginal(t, q.get('format') === 'docx' ? 'docx' : 'pdf');
+      if (!orig) return NextResponse.json({ success: false, error: 'Este termo antigo não tem esse arquivo na pasta de rede' }, { status: 404 });
+      return new NextResponse(new Uint8Array(orig.body), { headers: { 'Content-Type': orig.type, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(orig.name)}`, 'Cache-Control': 'no-store' } });
+    }
     const signature = q.get('signature') !== '0';
     const asPdf = q.get('format') === 'pdf';
     const out = asPdf ? await buildPdf(id, { signature }) : await buildDoc(id, { signature });
