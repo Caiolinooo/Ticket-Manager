@@ -1,0 +1,161 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { Ban, Download, FileText, PenLine, Save, Send, X } from 'lucide-react';
+import { KIND_LABEL, STATUS, api, fmt, toInputDate, type Condition, type Employee, type Equip, type Term } from './types';
+
+const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] px-2.5 py-1.5 text-sm text-slate-100 outline-none transition focus:border-[var(--acc)] disabled:opacity-60';
+const EMP_FIELDS: [keyof Employee, string][] = [
+  ['name', 'Nome completo'], ['position', 'Função'], ['department', 'Setor'], ['phonePersonal', 'Telefone pessoal'],
+  ['phoneCorporate', 'Telefone corporativo'], ['emailPersonal', 'E-mail pessoal'], ['emailCorporate', 'E-mail corporativo'],
+];
+const EMPTY_COND: Condition = { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' };
+
+export function TermDrawer({ term, admin, onClose, onChanged, onSign }: {
+  term: Term; admin: boolean; onClose: () => void; onChanged: (t: Term) => void; onSign: (t: Term) => void;
+}) {
+  const open = term.status === 'DRAFT' || term.status === 'PENDING';
+  const [employee, setEmployee] = useState<Employee>(term.employee);
+  const [items, setItems] = useState<Equip[]>(term.items);
+  const [cond, setCond] = useState<Condition>(term.condition ?? EMPTY_COND);
+  const [date, setDate] = useState(toInputDate(term.eventDate));
+  const [note, setNote] = useState(term.note ?? '');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const run = async (fn: () => Promise<Term>) => {
+    setBusy(true); setError('');
+    try { onChanged(await fn()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  };
+
+  const save = (release = false) => run(async () => {
+    const res = await api(`/api/terms/${term.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ employee, items, eventDate: date, note, ...(term.kind === 'RETURN' ? { condition: cond } : {}), ...(release ? { release: true } : {}) }),
+    });
+    return res.term;
+  });
+
+  const cancel = () => {
+    if (!confirm('Cancelar este termo? Essa ação não pode ser desfeita.')) return;
+    void run(async () => (await api(`/api/terms/${term.id}/cancel`, { method: 'POST', body: '{}' })).term);
+  };
+
+  const setItem = (n: number, patch: Partial<Equip>) => setItems(items.map((x, i) => (i === n ? { ...x, ...patch } : x)));
+  const st = STATUS[term.status];
+  const dl = (format: 'docx' | 'pdf', signature: boolean) => `/api/terms/${term.id}/file?format=${format}&signature=${signature ? 1 : 0}`;
+  const dlBtn = 'inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-2.5 py-1.5 text-xs text-slate-200 transition hover:bg-white/5';
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]" onClick={onClose}>
+      <aside role="dialog" aria-label="Detalhes do termo" onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-xl flex-col border-l border-[#243049] bg-[#0c1220] shadow-2xl">
+        <header className="flex items-start gap-3 border-b border-[#243049] p-5">
+          <div className="min-w-0 flex-1">
+            <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
+              <span className="rounded-full border px-2 py-0.5 font-medium" style={{ color: st.tone, borderColor: `${st.tone}55`, background: `${st.tone}1a` }}>{st.label}</span>
+              <span className="rounded-full border border-[#2b3957] px-2 py-0.5 text-slate-300">{KIND_LABEL[term.kind]}</span>
+              {term.source === 'AUTO' && <span className="rounded-full border border-[#2b3957] px-2 py-0.5 text-slate-400">Criado automaticamente</span>}
+            </div>
+            <h3 className="truncate text-lg font-semibold text-slate-100">{term.employee.name}</h3>
+            <p className="text-xs text-slate-500">Criado {fmt(term.createdAt)}{term.createdByName ? ` por ${term.createdByName}` : ''}</p>
+          </div>
+          <button type="button" onClick={onClose} aria-label="Fechar" className="rounded-lg p-1.5 text-slate-400 hover:bg-white/5 hover:text-slate-100"><X className="h-5 w-5" /></button>
+        </header>
+
+        <div className="flex-1 space-y-6 overflow-y-auto p-5">
+          <section>
+            <h4 className="mb-2 text-sm font-semibold text-slate-200">Dados do colaborador</h4>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {EMP_FIELDS.map(([k, label]) => (
+                <label key={k} className="block text-[11px] text-slate-500">{label}
+                  <input disabled={!open} value={employee[k]} onChange={(e) => setEmployee({ ...employee, [k]: e.target.value })} className={`${field} mt-0.5 text-sm`} />
+                </label>
+              ))}
+              <label className="block text-[11px] text-slate-500">Data da {term.kind === 'RETURN' ? 'devolução' : 'entrega'}
+                <input type="date" disabled={!open} value={date} onChange={(e) => setDate(e.target.value)} className={`${field} mt-0.5`} />
+              </label>
+            </div>
+            {open && (!employee.phonePersonal || !employee.emailPersonal) && <p className="mt-2 text-xs text-amber-300">Telefone e e-mail pessoais não estão no Portal. Preencha aqui se quiser que saiam no documento.</p>}
+          </section>
+
+          <section>
+            <h4 className="mb-2 text-sm font-semibold text-slate-200">Equipamentos {term.kind === 'RETURN' ? 'devolvidos' : 'recebidos'}</h4>
+            <div className="space-y-3">
+              {items.map((it, n) => (
+                <div key={n} className="rounded-xl border border-[#243049] bg-[#131b2e] p-3">
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {([['equipamento', 'Equipamento'], ['marca', 'Marca'], ['modelo', 'Modelo'], ['serie', 'Número de série']] as const).map(([k, l]) => (
+                      <label key={k} className="block text-[11px] text-slate-500">{l}<input disabled={!open} value={it[k]} onChange={(e) => setItem(n, { [k]: e.target.value })} className={`${field} mt-0.5`} /></label>
+                    ))}
+                    <label className="block text-[11px] text-slate-500">Outros<input disabled={!open} value={it.outros} onChange={(e) => setItem(n, { outros: e.target.value })} className={`${field} mt-0.5`} /></label>
+                    <label className="block text-[11px] text-slate-500">Observações<input disabled={!open} value={it.obs} onChange={(e) => setItem(n, { obs: e.target.value })} className={`${field} mt-0.5`} /></label>
+                  </div>
+                  {open && items.length > 1 && <button type="button" onClick={() => setItems(items.filter((_, i) => i !== n))} className="mt-2 text-xs text-slate-500 hover:text-rose-400">Tirar do termo</button>}
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {term.kind === 'DELIVERY' ? (
+            <label className="block text-[11px] text-slate-500">Observações da entrega (opcional)
+              <textarea disabled={!open} value={note} onChange={(e) => setNote(e.target.value)} rows={2} className={`${field} mt-0.5`} />
+            </label>
+          ) : (
+            <section>
+              <h4 className="mb-2 text-sm font-semibold text-slate-200">Condições na devolução</h4>
+              <div className="space-y-2 text-sm text-slate-300">
+                <label className="flex items-center gap-2"><input type="checkbox" disabled={!open} checked={cond.perfeito} onChange={(e) => setCond({ ...cond, perfeito: e.target.checked })} className="accent-[var(--acc)]" /> Em perfeito estado</label>
+                <label className="flex items-center gap-2"><input type="checkbox" disabled={!open} checked={cond.defeito} onChange={(e) => setCond({ ...cond, defeito: e.target.checked })} className="accent-[var(--acc)]" /> Apresentando defeito</label>
+                {cond.defeito && <input disabled={!open} value={cond.defeitoTexto} onChange={(e) => setCond({ ...cond, defeitoTexto: e.target.value })} placeholder="Qual defeito?" className={field} />}
+                <label className="flex items-center gap-2"><input type="checkbox" disabled={!open} checked={cond.faltando} onChange={(e) => setCond({ ...cond, faltando: e.target.checked })} className="accent-[var(--acc)]" /> Faltando peças / acessórios</label>
+                {cond.faltando && <input disabled={!open} value={cond.faltandoTexto} onChange={(e) => setCond({ ...cond, faltandoTexto: e.target.value })} placeholder="Quais peças ou acessórios?" className={field} />}
+              </div>
+            </section>
+          )}
+
+          <section>
+            <h4 className="mb-2 text-sm font-semibold text-slate-200">Exportar</h4>
+            <div className="flex flex-wrap gap-2">
+              <a className={dlBtn} href={dl('docx', false)}><FileText className="h-3.5 w-3.5" /> Word sem assinatura</a>
+              <a className={dlBtn} href={dl('pdf', false)}><Download className="h-3.5 w-3.5" /> PDF sem assinatura</a>
+              {term.status === 'SIGNED' && <>
+                <a className={dlBtn} href={dl('docx', true)}><FileText className="h-3.5 w-3.5 text-emerald-400" /> Word assinado</a>
+                <a className={dlBtn} href={dl('pdf', true)}><Download className="h-3.5 w-3.5 text-emerald-400" /> PDF assinado</a>
+              </>}
+            </div>
+            {open && <p className="mt-1.5 text-xs text-slate-500">Salve as alterações antes de exportar para sair com os dados atuais.</p>}
+            {term.status === 'SIGNED' && term.signedAt && (
+              <p className="mt-2 text-xs text-slate-400">Assinado em {fmt(term.signedAt)} · {term.signedVia === 'PORTAL' ? 'assinatura do Portal' : term.signedVia === 'ASSISTED' ? 'coletada pelo TI' : 'desenhada na tela'} · código <span className="font-mono">{term.contentHash?.slice(0, 8).toUpperCase()}</span>
+                {term.smbPath && <><br />Cópia na rede: <span className="break-all font-mono">{term.smbPath}</span></>}</p>
+            )}
+          </section>
+
+          <section>
+            <h4 className="mb-2 text-sm font-semibold text-slate-200">Histórico</h4>
+            <ol className="space-y-2 border-l border-[#243049] pl-4 text-xs text-slate-400">
+              {[...term.events].reverse().map((e, i) => (
+                <li key={i} className="relative"><span className="absolute -left-[21px] top-1 h-2 w-2 rounded-full bg-[var(--acc)]" /><b className="text-slate-300">{e.by}</b> · {fmt(e.at)}<br />{e.text}</li>
+              ))}
+            </ol>
+          </section>
+        </div>
+
+        {error && <p role="alert" className="mx-5 mb-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">{error}</p>}
+        {open && (
+          <footer className="flex flex-wrap gap-2 border-t border-[#243049] p-4">
+            <button type="button" disabled={busy} onClick={() => save(false)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-2 text-sm text-slate-200 hover:bg-white/5 disabled:opacity-50"><Save className="h-4 w-4" /> Salvar</button>
+            {term.status === 'DRAFT' && <button type="button" disabled={busy} onClick={() => save(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 px-3 py-2 text-sm text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"><Send className="h-4 w-4" /> Liberar para o funcionário assinar</button>}
+            <button type="button" disabled={busy} onClick={() => onSign(term)} className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--acc)] px-3 py-2 text-sm font-semibold text-slate-950 hover:brightness-110 disabled:opacity-50"><PenLine className="h-4 w-4" /> Coletar assinatura aqui</button>
+            {admin && <button type="button" disabled={busy} onClick={cancel} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-2 text-sm text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"><Ban className="h-4 w-4" /> Cancelar termo</button>}
+          </footer>
+        )}
+      </aside>
+    </div>
+  );
+}

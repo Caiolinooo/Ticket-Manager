@@ -175,3 +175,59 @@ model InventoryChange {
   @@index([itemId])
   @@schema("ticket_support")
 }
+
+/// Vínculo entre o texto do campo "Usuário" da planilha e um cadastro do Portal (users_unified).
+model AssigneeLink {
+  id           String   @id @default(cuid())
+  /// valor normalizado (minúsculas, sem acento/pontuação)
+  label        String   @unique
+  rawLabel     String
+  /// id em public.users_unified; nulo quando `ignored`
+  portalUserId String?
+  /// true = o texto não é uma pessoa (ex.: "financeiro", "ESTOQUE")
+  ignored      Boolean  @default(false)
+  createdById  String?
+  createdAt    DateTime @default(now())
+
+  @@schema("ticket_support")
+}
+
+/// Termo de responsabilidade (AN-TI-002): entrega ou devolução de equipamentos.
+model ResponsibilityTerm {
+  id            String    @id @default(cuid())
+  /// DELIVERY | RETURN
+  kind          String
+  /// DRAFT | PENDING (liberado p/ assinatura) | SIGNED | CANCELED
+  status        String
+  /// AUTO (criado pela atribuição na planilha/painel) | MANUAL
+  source        String
+  /// RETURN aponta para o termo de entrega original
+  parentId      String?
+  portalUserId  String
+  /// foto dos dados do colaborador no momento da geração
+  employee      Json
+  /// [{itemId, equipamento, marca, modelo, serie, outros, obs}]
+  items         Json
+  /// RETURN: {perfeito, defeito, defeitoTexto, faltando, faltandoTexto}
+  condition     Json?
+  eventDate     DateTime  @default(now())
+  note          String?
+  signaturePng  Bytes?
+  signedAt      DateTime?
+  /// DRAW | PORTAL | ASSISTED
+  signedVia     String?
+  /// {ip, userAgent, signerEmail, assistedBy}
+  signedMeta    Json?
+  contentHash   String?
+  /// cópia do PDF assinado na pasta de rede
+  smbPath       String?
+  events        Json      @default("[]")
+  createdById   String?
+  createdByName String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([portalUserId])
+  @@index([status])
+  @@schema("ticket_support")
+}

@@ -5,6 +5,22 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.6.0] - 2026-12-02
+
+### Added
+- Aba **Termos** no Admin: termos de responsabilidade (modelo `AN-TI-002-R0`) de **entrega** e de **devolução** preenchidos automaticamente com os dados do Portal (`users_unified`: nome, função, setor, telefone, e-mail) e do Estoque TI (equipamento, marca, modelo, série, asset, SO, IMEI).
+- Geração do `.docx` sobre o próprio modelo da empresa (`templates/AN-TI-002-R0.docx`), sem alterar o restante do documento; mais de 3 equipamentos geram blocos extras; blocos e seções não são cortados entre páginas.
+- **Criação automática**: quando o campo "Usuário" de um equipamento muda (pelo painel ou direto na planilha) nasce um rascunho de entrega para o funcionário; quando o equipamento sai de quem já assinou, nasce o rascunho de devolução. Atribuições seguidas são agrupadas num único rascunho. Também há criação manual.
+- **Assinatura**: o funcionário assina no Portal do Cliente com a assinatura cadastrada no Portal ou desenhada na tela; o TI também pode coletar a assinatura no próprio dispositivo (registrado como coleta assistida). Registra data, IP, navegador e um código de verificação (hash do conteúdo + assinatura); termo assinado não pode ser editado.
+- **Exportação** em Word e PDF (LibreOffice no servidor), **com ou sem assinatura**.
+- Cópia automática do termo assinado na pasta de rede (`SMB_TERMOS_DIR`): PDF em `1 - Termo de Responsabilidade (pdf)`, Word em `2 - ... (word)` e devoluções em `3 - ... Devolução (pdf)`, seguindo os nomes já usados pela TI e **sem sobrescrever** arquivos existentes.
+- Tela **Vínculos de usuários**: liga os nomes do campo "Usuário" da planilha (texto livre) aos cadastros do Portal, com sugestões para erros de digitação, e permite marcar textos que não são pessoas (`ESTOQUE`, áreas). O reconhecimento automático casa por e-mail e por nome (32 de 51 nomes sem ajuda).
+- Tabelas `AssigneeLink` e `ResponsibilityTerm` (migration `20261202_terms`) e rotas `/api/terms/*`.
+- Variáveis `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (somente servidor, para ler a assinatura do bucket privado `user-signatures`) e `SMB_TERMOS_DIR` no `.env.example`.
+
+### Changed
+- `package.json` → **1.6.0**.
+
 ## [1.5.0] - 2026-12-02
 
 ### Added
@@ -89,7 +105,8 @@ Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
 - Agrupamento de traces, Direct Fix / auditoria, portal client auth, baseline do produto.
 
-[1.5.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.4.0...HEAD
+[1.6.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.2...v1.4.0
 [1.3.2]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/Caiolinooo/Ticket-Manager/compare/v1.3.0...v1.3.1

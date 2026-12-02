@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.5.0  
+**Versão:** 1.6.0  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -65,6 +65,8 @@ Copie `.env.example` para `.env` e preencha (nunca commite secrets):
 | `GEMINI_API_KEY` | Chave Gemini (opcional se já existir em SystemConfig) |
 | `SMB_HOST` / `SMB_SHARE` / `SMB_DOMAIN` | Servidor, share e domínio da planilha de inventário |
 | `SMB_USER` / `SMB_PASS` | Credenciais SMB (sem `SMB_PASS` o Estoque TI fica desativado) |
+| `SMB_TERMOS_DIR` | Pasta de rede dos termos assinados (padrão `11. TI/16 - Termos de Responsabilidade/Termo de Responsabilidade`) |
+| `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Leitura da assinatura cadastrada no Portal (bucket privado). Somente servidor |
 | `SMB_PATH` / `SMB_BACKUP_DIR` | Arquivo `.xlsx` e pasta das cópias diárias de segurança |
 | `SMB_POLL_SECONDS` | Intervalo de verificação da planilha (padrão 20) |
 
@@ -147,6 +149,18 @@ Aba **Estoque TI** do painel Admin. Cada linha das abas da planilha SMB (`invent
 - Evite deixar a planilha aberta no Excel durante a gravação.
 
 ---
+
+## Termos de responsabilidade
+
+Aba **Termos** do painel Admin (e bloco "Termos de responsabilidade" no Portal do Cliente). Usa o modelo `templates/AN-TI-002-R0.docx` (variável `TERMO_TEMPLATE_PATH` aponta para outro arquivo, se a TI publicar uma nova revisão).
+
+- **Dados**: funcionário vem do Portal (`public.users_unified`: nome, função, setor, telefone, e-mail); equipamentos vêm do Estoque TI. Telefone/e-mail pessoais que o Portal não tem ficam editáveis antes de gerar.
+- **Criação automática**: ao mudar o campo "Usuário" de um equipamento (painel ou planilha) nasce um rascunho de **entrega**; quando sai de quem já assinou, nasce o de **devolução**. Também dá para criar à mão.
+- **Vínculos**: o campo "Usuário" da planilha é texto livre; a tela *Vínculos de usuários* liga cada nome a um cadastro do Portal (ou marca como "não é pessoa").
+- **Assinatura**: o funcionário assina no Portal do Cliente (assinatura cadastrada no Portal ou desenhada na tela) ou o TI coleta no próprio dispositivo. Fica registrado data, IP e um código de verificação; termo assinado é imutável.
+- **Exportar**: Word e PDF, com ou sem assinatura. O PDF exige LibreOffice no servidor (`apt install libreoffice-writer`; `LIBREOFFICE_BIN` opcional).
+- **Pasta de rede**: o termo assinado é copiado para `SMB_TERMOS_DIR` (`1 - ... (pdf)`, `2 - ... (word)`, `3 - ... Devolução (pdf)`), sem sobrescrever arquivos existentes.
+- Requisitos: migration `prisma/migrations/20261202_terms/migration.sql`, `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` (só no servidor) para usar a assinatura cadastrada no Portal.
 
 ## Setup local
 
@@ -331,7 +345,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.5.0**)
-- Tags Git: `v1.5.0`, …
+- Semântico em `package.json` (atual: **1.6.0**)
+- Tags Git: `v1.6.0`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

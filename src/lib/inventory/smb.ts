@@ -94,3 +94,38 @@ export async function writeInventory(buffer: Buffer, original: Buffer): Promise<
     await rm(tmp, { recursive: true, force: true });
   }
 }
+
+/** Grava um arquivo qualquer no compartilhamento (cria as pastas que faltarem). Usado pelos termos assinados. */
+export async function putFile(buffer: Buffer, remotePath: string): Promise<void> {
+  if (/["\\;]/.test(remotePath)) throw new Error(`Caminho SMB inválido: ${remotePath}`);
+  const tmp = await mkdtemp(join(tmpdir(), 'tm-smb-'));
+  try {
+    const local = join(tmp, 'up.bin');
+    await writeFile(local, buffer);
+    const parts = remotePath.split('/');
+    for (let i = 1; i < parts.length; i++) {
+      await smb([`mkdir "${parts.slice(0, i).join('/')}"`], tmp).catch((e) => {
+        if (e.nt !== 'NT_STATUS_OBJECT_NAME_COLLISION') throw e;
+      });
+    }
+    await smb([`put "${local}" "${remotePath}"`], tmp);
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
+
+/** Grava sem sobrescrever: se já existir `Nome.ext`, usa `Nome (2).ext`, `Nome (3).ext`… Devolve o caminho final. */
+export async function putFileUnique(buffer: Buffer, dir: string, baseName: string, ext: string): Promise<string> {
+  const tmp = await mkdtemp(join(tmpdir(), 'tm-smb-'));
+  try {
+    for (let n = 1; n <= 50; n++) {
+      const remote = `${dir}/${baseName}${n > 1 ? ` (${n})` : ''}.${ext}`;
+      if (/["\\;]/.test(remote)) throw new Error(`Caminho SMB inválido: ${remote}`);
+      const exists = await smb([`ls "${remote}"`], tmp).then(() => true, (e) => (e.nt === 'NT_STATUS_OBJECT_NAME_NOT_FOUND' || e.nt === 'NT_STATUS_NO_SUCH_FILE' || e.nt === 'NT_STATUS_OBJECT_PATH_NOT_FOUND' ? false : Promise.reject(e)));
+      if (!exists) { await putFile(buffer, remote); return remote; }
+    }
+    throw new Error('Muitos arquivos com o mesmo nome na pasta de rede');
+  } finally {
+    await rm(tmp, { recursive: true, force: true });
+  }
+}

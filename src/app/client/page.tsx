@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { categorySelectOptions } from '@/lib/ticket-categories';
 import { errMsg } from '@/lib/errors';
+import { MyTerms } from '@/components/terms/my-terms';
 
 interface UserInfo {
   id: string;
@@ -282,6 +283,7 @@ export default function ClientPortal() {
           </div>
 
           <div className="flex-1 overflow-y-auto p-4 space-y-3">
+            <MyTerms />
             {tickets.length === 0 ? (
               <div className="h-60 flex flex-col items-center justify-center text-center p-6 border border-dashed border-white/5 rounded-xl">
                 <HelpCircle className="h-8 w-8 text-slate-500 mb-2" />

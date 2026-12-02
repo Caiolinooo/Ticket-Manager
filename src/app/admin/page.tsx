@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 
-type ActiveTab = 'tickets' | 'pending' | 'kpis' | 'inventory' | 'simulator' | 'settings';
+type ActiveTab = 'tickets' | 'pending' | 'kpis' | 'inventory' | 'terms' | 'simulator' | 'settings';
 interface NavItem { tab: ActiveTab; icon: React.ElementType; label: string; badge?: number; badgeColor?: string; hasDot?: boolean }
 
 import { 
@@ -11,7 +11,7 @@ import {
   Cpu, Sparkles, Search, 
   RefreshCw, Bot, Check, X, BarChart3, Database, MessageSquareWarning, 
   Settings2,
-  Zap, Wrench, Pencil, UserPlus, Package
+  Zap, Wrench, Pencil, UserPlus, Package, FileSignature
 } from 'lucide-react';
 import {
   canAccessOperatorArea,
@@ -24,6 +24,7 @@ import { categorySelectOptions } from '@/lib/ticket-categories';
 import { RoleBadge } from '@/components/permission-gates';
 import { KpiDashboard } from '@/components/kpi-dashboard';
 import { InventoryDashboard } from '@/components/inventory-dashboard';
+import { TermsDashboard } from '@/components/terms-dashboard';
 import { errMsg } from '@/lib/errors';
 
 interface UserInfo {
@@ -965,6 +966,7 @@ export default function AdminDashboard() {
               { tab: 'pending', icon: MessageSquareWarning, label: 'Pendências', badge: pendingTraces.length, badgeColor: 'red' },
               { tab: 'kpis', icon: BarChart3, label: 'Relatórios & KPIs' },
               { tab: 'inventory', icon: Package, label: 'Estoque TI' },
+              { tab: 'terms', icon: FileSignature, label: 'Termos' },
               ...(canSyncMicrosoft(user) ? [{ tab: 'simulator', icon: Zap, label: 'Simulador' }] : []),
               ...(canManageSettings(user) ? [{ tab: 'settings', icon: Settings2, label: 'Configurações' }] : []),
             ] as NavItem[]).map(({ tab, icon: Icon, label, badge, badgeColor }) => (
@@ -1013,6 +1015,7 @@ export default function AdminDashboard() {
             { tab: 'pending', icon: MessageSquareWarning, label: 'Pendências', hasDot: pendingTraces.length > 0 },
             { tab: 'kpis', icon: BarChart3, label: 'KPIs' },
             { tab: 'inventory', icon: Package, label: 'Estoque' },
+            { tab: 'terms', icon: FileSignature, label: 'Termos' },
             ...(canSyncMicrosoft(user) ? [{ tab: 'simulator', icon: Zap, label: 'Simulador' }] : []),
             ...(canManageSettings(user) ? [{ tab: 'settings', icon: Settings2, label: 'Config' }] : []),
           ] as NavItem[]).map(({ tab, icon: Icon, label, hasDot }) => (
@@ -1453,6 +1456,7 @@ export default function AdminDashboard() {
 
           {/* TAB 4: ESTOQUE TI */}
           {activeTab === 'inventory' && <InventoryDashboard />}
+          {activeTab === 'terms' && <TermsDashboard />}
 
           {/* TAB 5: SIMULADOR DE INJEÇÃO */}
           {activeTab === 'simulator' && (

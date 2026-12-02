@@ -5,6 +5,7 @@ import type { SessionUser } from '@/lib/auth';
 import { isAdminRole } from '@/lib/permissions';
 import { applyOps, newKey, parseWorkbook, promote, type SheetOp } from './sheet';
 import { readInventory, writeInventory, smbConfigured } from './smb';
+import { afterAssignmentChange } from '@/lib/terms/service';
 
 export type FieldDiff = Record<string, { from: string; to: string }>;
 
@@ -65,6 +66,7 @@ async function syncInner(): Promise<SyncInfo> {
     if (!cur) {
       const item = await prisma.inventoryItem.create({ data: { sheet: r.sheet, rowKey: r.rowKey, ...p, data: json(r.data) } });
       created++;
+      if (!firstImport && p.assignedTo) void afterAssignmentChange(item.id, '', p.assignedTo, 'Planilha (edição direta)');
       if (!firstImport) {
         await prisma.inventoryChange.create({
           data: {
@@ -77,6 +79,7 @@ async function syncInner(): Promise<SyncInfo> {
       const diff = diffOf(cur.data as Record<string, string>, r.data);
       if (Object.keys(diff).length) {
         await prisma.inventoryItem.update({ where: { id: cur.id }, data: { ...p, data: json(r.data) } });
+        if (p.assignedTo !== cur.assignedTo) void afterAssignmentChange(cur.id, cur.assignedTo, p.assignedTo, 'Planilha (edição direta)');
         await prisma.inventoryChange.create({
           data: {
             itemId: cur.id, sheet: r.sheet, rowKey: r.rowKey, itemLabel: label(r.data), action: 'UPDATE',
@@ -114,7 +117,7 @@ interface ChangeLike {
 }
 
 /** Grava a alteração na planilha e depois no banco. Lança erro se a gravação no SMB falhar. */
-async function applyToSheetAndDb(ch: ChangeLike): Promise<{ itemId: string | null; rowKey: string }> {
+async function applyToSheetAndDb(ch: ChangeLike, actor = 'Painel'): Promise<{ itemId: string | null; rowKey: string }> {
   return locked(async () => {
     const { buffer } = await readInventory();
     const values = Object.fromEntries(Object.entries(ch.diff).map(([k, d]) => [k, d.to]));
@@ -138,6 +141,7 @@ async function applyToSheetAndDb(ch: ChangeLike): Promise<{ itemId: string | nul
       const item = await prisma.inventoryItem.create({
         data: { sheet: ch.sheet, rowKey: row.rowKey, ...promote(row.data), data: json(row.data) },
       });
+      if (item.assignedTo) void afterAssignmentChange(item.id, '', item.assignedTo, actor);
       return { itemId: item.id, rowKey: row.rowKey };
     }
 
@@ -146,6 +150,7 @@ async function applyToSheetAndDb(ch: ChangeLike): Promise<{ itemId: string | nul
     const candidate = newKey(data, ch.rowKey);
     const rowKey = parsed.some((r) => r.sheet === ch.sheet && r.rowKey === candidate) ? candidate : ch.rowKey;
     await prisma.inventoryItem.update({ where: { id: item.id }, data: { rowKey, ...promote(data), data: json(data) } });
+    if (promote(data).assignedTo !== item.assignedTo) void afterAssignmentChange(item.id, item.assignedTo, promote(data).assignedTo, actor);
     return { itemId: item.id, rowKey };
   });
 }
@@ -195,7 +200,7 @@ export async function propose(user: SessionUser, input: ProposeInput) {
     return { change, applied: false };
   }
 
-  const res = await applyToSheetAndDb({ action: input.action, sheet, rowKey, itemId, diff });
+  const res = await applyToSheetAndDb({ action: input.action, sheet, rowKey, itemId, diff }, user.name);
   const change = await prisma.inventoryChange.create({
     data: { ...base, itemId: res.itemId ?? itemId, rowKey: res.rowKey, status: 'APPLIED', decidedById: user.id, decidedBy: user.name, decidedAt: new Date() },
   });
@@ -224,7 +229,7 @@ export async function decide(admin: SessionUser, changeId: string, decision: 'ap
     for (const [k, v] of Object.entries(values)) if (!(k in diff)) diff[k] = { from: '', to: v };
   }
 
-  const res = await applyToSheetAndDb({ action: ch.action, sheet: ch.sheet, rowKey: ch.rowKey, itemId: ch.itemId, diff });
+  const res = await applyToSheetAndDb({ action: ch.action, sheet: ch.sheet, rowKey: ch.rowKey, itemId: ch.itemId, diff }, ch.authorName || admin.name);
   const updated = await prisma.inventoryChange.update({
     where: { id: ch.id },
     data: { status: decision === 'override' ? 'OVERRIDDEN' : 'APPLIED', diff: json(diff), itemId: res.itemId, rowKey: res.rowKey, ...decided },

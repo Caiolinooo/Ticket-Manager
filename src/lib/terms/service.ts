@@ -1,0 +1,354 @@
+import { createHash } from 'crypto';
+import { readFile } from 'fs/promises';
+import path from 'path';
+import type { Prisma, ResponsibilityTerm } from '@prisma/client';
+import { prisma } from '@/lib/db';
+import type { SessionUser } from '@/lib/auth';
+import { isAdminRole, isOperatorRole } from '@/lib/permissions';
+import { kindOf } from '@/components/inventory/tags';
+import { putFileUnique } from '@/lib/inventory/smb';
+import { renderTermDocx, type Condition, type EmployeeSnap, type Equip, type TermDoc } from './docx';
+import { docxToPdf } from './pdf';
+import { norm, resolveLabel, type LinkInfo, type Person, type Resolution } from './match';
+import { fetchPortalSignature, findPersonByEmail, getPerson, listPeople } from './portal';
+
+export type TermKind = 'DELIVERY' | 'RETURN';
+export type TermStatus = 'DRAFT' | 'PENDING' | 'SIGNED' | 'CANCELED';
+export interface TermItem extends Equip { itemId: string | null }
+export interface TermEvent { at: string; by: string; text: string }
+
+const json = (v: unknown) => v as Prisma.InputJsonValue;
+const TEMPLATE = process.env.TERMO_TEMPLATE_PATH || path.join(process.cwd(), 'templates', 'AN-TI-002-R0.docx');
+
+/* ───────────── vínculos e dados do inventário ───────────── */
+
+export async function loadLinks(): Promise<Map<string, LinkInfo>> {
+  const rows = await prisma.assigneeLink.findMany();
+  return new Map(rows.map((r) => [r.label, { portalUserId: r.portalUserId, ignored: r.ignored }]));
+}
+
+export async function resolveAssignee(label: string): Promise<Resolution> {
+  return resolveLabel(label, await listPeople(), await loadLinks());
+}
+
+const KIND_LABEL = { laptop: 'Notebook', desktop: 'Desktop', server: 'Servidor', monitor: 'Monitor', phone: 'Celular', printer: 'Impressora', other: '' } as const;
+
+interface ItemLike { id: string; sheet: string; type: string; brand: string; model: string; serial: string; assetName: string; data: unknown }
+
+export function equipFromItem(i: ItemLike): TermItem {
+  const data = (i.data ?? {}) as Record<string, string>;
+  const pick = (re: RegExp) => Object.entries(data).filter(([h]) => re.test(norm(h))).map(([, v]) => v).filter(Boolean);
+  const outros: string[] = [];
+  if (i.assetName && i.assetName !== i.serial) outros.push(`Asset: ${i.assetName}`);
+  const so = pick(/^so$/)[0];
+  if (so) outros.push(`SO: ${so}`);
+  const imei = pick(/^imei/);
+  if (imei.length) outros.push(`IMEI: ${imei.join(' / ')}`);
+  return {
+    itemId: i.id,
+    equipamento: KIND_LABEL[kindOf(i)] || i.type || i.sheet,
+    marca: i.brand, modelo: i.model, serie: i.serial, outros: outros.join(' · '), obs: '',
+  };
+}
+
+export const snapshotEmployee = (p: Person): EmployeeSnap => ({
+  name: p.name, position: p.position, department: p.department,
+  phonePersonal: p.phone, phoneCorporate: '', emailPersonal: '', emailCorporate: p.email,
+});
+
+/* ───────────── consultas ───────────── */
+
+const itemsOf = (t: Pick<ResponsibilityTerm, 'items'>) => (t.items as unknown as TermItem[]) ?? [];
+const eventsOf = (t: Pick<ResponsibilityTerm, 'events'>) => (t.events as unknown as TermEvent[]) ?? [];
+const NO_PNG = { signaturePng: false } as const;
+
+export type TermView = Omit<ResponsibilityTerm, 'signaturePng'> & { hasSignature: boolean };
+
+export function toView(t: ResponsibilityTerm | (Omit<ResponsibilityTerm, 'signaturePng'> & { signaturePng?: undefined })): TermView {
+  const { signaturePng, ...rest } = t as ResponsibilityTerm;
+  return { ...rest, hasSignature: !!rest.signedAt || !!signaturePng };
+}
+
+export async function getTermRow(id: string) {
+  const t = await prisma.responsibilityTerm.findUnique({ where: { id } });
+  if (!t) throw new Error('Termo não encontrado');
+  return t;
+}
+
+export async function listTerms(filter: { status?: string; kind?: string; personId?: string; excludeDraft?: boolean }) {
+  const rows = await prisma.responsibilityTerm.findMany({
+    where: {
+      ...(filter.status ? { status: filter.status } : filter.excludeDraft ? { status: { in: ['PENDING', 'SIGNED'] } } : {}),
+      ...(filter.kind ? { kind: filter.kind } : {}),
+      ...(filter.personId ? { portalUserId: filter.personId } : {}),
+    },
+    omit: NO_PNG,
+    orderBy: { createdAt: 'desc' },
+    take: 500,
+  });
+  return rows.map((r) => toView(r));
+}
+
+/** O usuário logado é o funcionário dono do termo? (pelo cadastro do Portal, nunca pelo e-mail digitado no termo) */
+export async function isOwner(user: SessionUser, term: Pick<ResponsibilityTerm, 'portalUserId'>): Promise<boolean> {
+  if (user.portalUserId && user.portalUserId === term.portalUserId) return true;
+  const p = await findPersonByEmail(user.email);
+  return !!p && p.id === term.portalUserId;
+}
+
+async function log(id: string, by: string, text: string, extra: Prisma.ResponsibilityTermUpdateInput = {}) {
+  const t = await prisma.responsibilityTerm.findUnique({ where: { id }, omit: NO_PNG });
+  if (!t) return;
+  await prisma.responsibilityTerm.update({ where: { id }, data: { ...extra, events: json([...eventsOf(t), { at: new Date().toISOString(), by, text }]) } });
+}
+
+/* ───────────── criação ───────────── */
+
+export interface CreateInput {
+  kind: TermKind;
+  personId?: string;
+  manualName?: string;
+  itemIds: string[];
+  parentId?: string;
+  eventDate?: Date;
+  note?: string;
+  condition?: Condition;
+  source: 'AUTO' | 'MANUAL';
+  actor: { id?: string; name: string };
+}
+
+export async function createTerm(input: CreateInput) {
+  if (!input.itemIds.length) throw new Error('Escolha ao menos um equipamento');
+  let portalUserId: string;
+  let employee: EmployeeSnap;
+  if (input.personId) {
+    const p = await getPerson(input.personId);
+    if (!p) throw new Error('Funcionário não encontrado no Portal');
+    portalUserId = p.id; employee = snapshotEmployee(p);
+  } else if (input.manualName?.trim()) {
+    portalUserId = `manual:${norm(input.manualName)}`;
+    employee = { name: input.manualName.trim(), position: '', department: '', phonePersonal: '', phoneCorporate: '', emailPersonal: '', emailCorporate: '' };
+  } else {
+    throw new Error('Informe o funcionário');
+  }
+
+  const rows = await prisma.inventoryItem.findMany({ where: { id: { in: input.itemIds } } });
+  if (!rows.length) throw new Error('Equipamentos não encontrados no estoque');
+  if (input.kind === 'RETURN' && !input.parentId) throw new Error('A devolução precisa apontar para o termo de entrega');
+
+  const term = await prisma.responsibilityTerm.create({
+    data: {
+      kind: input.kind, status: 'DRAFT', source: input.source, parentId: input.parentId ?? null, portalUserId,
+      employee: json(employee), items: json(rows.map(equipFromItem)),
+      condition: input.kind === 'RETURN' ? json(input.condition ?? { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' }) : undefined,
+      eventDate: input.eventDate ?? new Date(), note: input.note || null,
+      createdById: input.actor.id ?? null, createdByName: input.actor.name,
+      events: json([{ at: new Date().toISOString(), by: input.actor.name, text: input.source === 'AUTO' ? 'Rascunho criado automaticamente' : 'Termo criado' }]),
+    },
+    omit: NO_PNG,
+  });
+  return toView(term);
+}
+
+/* ───────────── criação automática a partir da atribuição ───────────── */
+
+const open = (t: ResponsibilityTerm) => t.status === 'DRAFT' || t.status === 'PENDING';
+
+async function addItemTo(term: ResponsibilityTerm, itemId: string, by: string) {
+  const row = await prisma.inventoryItem.findUnique({ where: { id: itemId } });
+  if (!row || itemsOf(term).some((i) => i.itemId === itemId)) return;
+  await log(term.id, by, `Equipamento incluído: ${equipFromItem(row).equipamento} ${row.assetName || row.serial}`, { items: json([...itemsOf(term), equipFromItem(row)]) });
+}
+
+async function onRelease(itemId: string, person: Person, by: string) {
+  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, status: { not: 'CANCELED' } }, orderBy: { createdAt: 'desc' } });
+  // ainda não assinado: tira o item do rascunho de entrega
+  for (const t of terms.filter((x) => x.kind === 'DELIVERY' && open(x) && itemsOf(x).some((i) => i.itemId === itemId))) {
+    const left = itemsOf(t).filter((i) => i.itemId !== itemId);
+    if (left.length) await log(t.id, by, 'Equipamento removido: deixou de estar com o funcionário', { items: json(left) });
+    else await log(t.id, by, 'Cancelado: nenhum equipamento restante', { items: json(left), status: 'CANCELED' });
+  }
+  // já assinado e ainda não devolvido: cria/atualiza o rascunho de devolução
+  const delivery = terms.find((x) => x.kind === 'DELIVERY' && x.status === 'SIGNED' && itemsOf(x).some((i) => i.itemId === itemId)
+    && !terms.some((r) => r.kind === 'RETURN' && r.parentId === x.id && itemsOf(r).some((i) => i.itemId === itemId)));
+  if (!delivery) return;
+  const draft = terms.find((x) => x.kind === 'RETURN' && x.parentId === delivery.id && open(x) && x.status === 'DRAFT');
+  if (draft) await addItemTo(draft, itemId, by);
+  else await createTerm({ kind: 'RETURN', personId: person.id, itemIds: [itemId], parentId: delivery.id, source: 'AUTO', actor: { name: by } });
+}
+
+async function onAssign(itemId: string, person: Person, by: string) {
+  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, kind: 'DELIVERY', status: { not: 'CANCELED' } }, orderBy: { createdAt: 'desc' } });
+  const returned = async (d: ResponsibilityTerm) => (await prisma.responsibilityTerm.findMany({ where: { parentId: d.id, status: { not: 'CANCELED' } }, omit: NO_PNG })).some((r) => itemsOf(r).some((i) => i.itemId === itemId));
+  for (const d of terms) if (itemsOf(d).some((i) => i.itemId === itemId) && !(d.status === 'SIGNED' && (await returned(d)))) return; // já coberto
+  const draft = terms.find((x) => x.status === 'DRAFT' && x.source === 'AUTO');
+  if (draft) await addItemTo(draft, itemId, by);
+  else await createTerm({ kind: 'DELIVERY', personId: person.id, itemIds: [itemId], source: 'AUTO', actor: { name: by } });
+}
+
+/** Chamado quando o campo "Usuário" de um equipamento muda. Nunca lança: falha aqui não pode travar a planilha. */
+export async function afterAssignmentChange(itemId: string, before: string, after: string, by = 'Sistema'): Promise<void> {
+  try {
+    if (norm(before) === norm(after)) return;
+    const [people, links] = [await listPeople(), await loadLinks()];
+    const prev = before.trim() ? resolveLabel(before, people, links) : null;
+    const next = after.trim() ? resolveLabel(after, people, links) : null;
+    const prevP = prev?.kind === 'person' ? prev.person : null;
+    const nextP = next?.kind === 'person' ? next.person : null;
+    if (prevP && prevP.id !== nextP?.id) await onRelease(itemId, prevP, by);
+    if (nextP && nextP.id !== prevP?.id) await onAssign(itemId, nextP, by);
+  } catch (e) {
+    console.error('[termos] falha ao criar termo automático:', e instanceof Error ? e.message : e);
+  }
+}
+
+/* ───────────── edição ───────────── */
+
+export interface PatchInput {
+  employee?: Partial<EmployeeSnap>;
+  items?: Array<Partial<TermItem> & { itemId: string | null }>;
+  condition?: Partial<Condition>;
+  eventDate?: string;
+  note?: string;
+  release?: boolean;
+}
+
+export async function patchTerm(id: string, patch: PatchInput, actor: SessionUser) {
+  const t = await getTermRow(id);
+  if (!open(t)) throw new Error('Termo já assinado ou cancelado não pode ser editado');
+  const data: Prisma.ResponsibilityTermUpdateInput = {};
+  if (patch.employee) data.employee = json({ ...(t.employee as object), ...patch.employee });
+  if (patch.items) {
+    const cur = itemsOf(t);
+    const merged = patch.items.map((p) => ({ ...(cur.find((c) => c.itemId === p.itemId) ?? { itemId: p.itemId, equipamento: '', marca: '', modelo: '', serie: '', outros: '', obs: '' }), ...p }));
+    if (!merged.length) throw new Error('O termo precisa ter ao menos um equipamento');
+    data.items = json(merged);
+  }
+  if (patch.condition) data.condition = json({ ...(t.condition as object | null), ...patch.condition });
+  if (patch.eventDate) {
+    const d = new Date(patch.eventDate);
+    if (Number.isNaN(d.getTime())) throw new Error('Data inválida');
+    data.eventDate = d;
+  }
+  if (patch.note !== undefined) data.note = patch.note || null;
+  if (patch.release) {
+    if (t.status !== 'DRAFT') throw new Error('Só rascunhos podem ser liberados para assinatura');
+    data.status = 'PENDING';
+  }
+  await log(id, actor.name, patch.release ? 'Liberado para assinatura do funcionário' : 'Dados editados', data);
+  return toView(await getTermRow(id));
+}
+
+export async function cancelTerm(id: string, actor: SessionUser, note?: string) {
+  if (!isAdminRole(actor.role)) throw new Error('Somente o administrador cancela termos');
+  const t = await getTermRow(id);
+  if (t.status === 'CANCELED') return toView(t);
+  if (t.status === 'SIGNED') throw new Error('Termo assinado não pode ser cancelado');
+  await log(id, actor.name, `Cancelado${note ? `: ${note}` : ''}`, { status: 'CANCELED' });
+  return toView(await getTermRow(id));
+}
+
+/* ───────────── assinatura ───────────── */
+
+function checkPng(buf: Buffer) {
+  if (buf.length < 100 || buf.length > 1_000_000 || buf.subarray(0, 4).toString('hex') !== '89504e47') throw new Error('Assinatura inválida (PNG esperado, até 1 MB)');
+  const w = buf.readUInt32BE(16), h = buf.readUInt32BE(20);
+  if (w < 50 || h < 20 || w > 3000 || h > 1500) throw new Error('Assinatura com dimensões inválidas');
+}
+
+const sha = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
+
+function contentHash(t: Pick<ResponsibilityTerm, 'id' | 'kind' | 'employee' | 'items' | 'condition' | 'eventDate' | 'note'>, png: Buffer): string {
+  return sha(JSON.stringify({ id: t.id, kind: t.kind, employee: t.employee, items: t.items, condition: t.condition, eventDate: new Date(t.eventDate).toISOString(), note: t.note }) + sha(png));
+}
+
+export interface SignInput { mode: 'draw' | 'portal'; png?: Buffer; ip?: string; userAgent?: string }
+
+export async function signTerm(id: string, input: SignInput, signer: SessionUser) {
+  const t = await getTermRow(id);
+  const owner = await isOwner(signer, t);
+  const operator = isOperatorRole(signer.role);
+  if (!owner && !operator) throw new Error('Você não pode assinar este termo');
+  if (t.status === 'SIGNED') throw new Error('Este termo já foi assinado');
+  if (t.status === 'CANCELED') throw new Error('Termo cancelado');
+  if (t.status === 'DRAFT' && owner && !operator) throw new Error('Este termo ainda não foi liberado para assinatura');
+
+  let png: Buffer | null = input.png ?? null;
+  let via: 'DRAW' | 'PORTAL' | 'ASSISTED';
+  if (input.mode === 'portal') {
+    if (!owner) throw new Error('A assinatura cadastrada no Portal só pode ser usada pelo próprio funcionário');
+    png = await fetchPortalSignature(t.portalUserId);
+    if (!png) throw new Error('Não foi possível obter a assinatura cadastrada no Portal. Desenhe a assinatura na tela.');
+    via = 'PORTAL';
+  } else {
+    if (!png) throw new Error('Desenhe a assinatura');
+    via = owner ? 'DRAW' : 'ASSISTED';
+  }
+  checkPng(png);
+
+  const hash = contentHash(t, png);
+  await log(id, signer.name, via === 'ASSISTED' ? `Assinado pelo funcionário em dispositivo do TI (${signer.name})` : `Assinado por ${signer.name} (${via === 'PORTAL' ? 'assinatura do Portal' : 'desenhada na tela'})`, {
+    status: 'SIGNED', signaturePng: new Uint8Array(png), signedAt: new Date(), signedVia: via, contentHash: hash,
+    signedMeta: json({ ip: input.ip ?? null, userAgent: (input.userAgent ?? '').slice(0, 200), signerEmail: signer.email, assistedBy: via === 'ASSISTED' ? signer.name : null }),
+  });
+  void archiveToSmb(id); // cópia em PDF na pasta de rede; não bloqueia nem derruba a assinatura
+  return toView(await getTermRow(id));
+}
+
+/* ───────────── documentos ───────────── */
+
+export async function buildDoc(termId: string, opts: { signature: boolean }): Promise<{ docx: Buffer; fileName: string }> {
+  const t = await getTermRow(termId);
+  const emp = t.employee as unknown as EmployeeSnap;
+  const sigOf = (x: ResponsibilityTerm) => (opts.signature && x.signaturePng && x.signedAt && x.contentHash
+    ? { png: Buffer.from(x.signaturePng), name: (x.employee as unknown as EmployeeSnap).name, at: x.signedAt, code: x.contentHash.slice(0, 8).toUpperCase() }
+    : undefined);
+
+  let doc: TermDoc;
+  if (t.kind === 'RETURN') {
+    const parent = t.parentId ? await prisma.responsibilityTerm.findUnique({ where: { id: t.parentId } }) : null;
+    doc = {
+      employee: emp, items: itemsOf(t),
+      delivery: { date: parent?.eventDate ?? t.eventDate, signature: parent ? sigOf(parent) : undefined },
+      ret: { date: t.eventDate, condition: (t.condition as unknown as Condition) ?? { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' }, signature: sigOf(t) },
+    };
+  } else {
+    doc = { employee: emp, items: itemsOf(t), delivery: { date: t.eventDate, obs: t.note ?? undefined, signature: sigOf(t) } };
+  }
+  const docx = await renderTermDocx(await readFile(TEMPLATE), doc);
+  const day = t.eventDate.toISOString().slice(0, 10);
+  const who = emp.name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  return { docx, fileName: `Termo-${t.kind === 'RETURN' ? 'Devolucao' : 'Entrega'}-${who}-${day}` };
+}
+
+export async function buildPdf(termId: string, opts: { signature: boolean }) {
+  const { docx, fileName } = await buildDoc(termId, opts);
+  return { pdf: await docxToPdf(docx), fileName };
+}
+
+/** Pastas de rede (mesma convenção de nomes já usada pela TI): PDF de entrega, Word e PDF de devolução. */
+const TERMOS_BASE = () => process.env.SMB_TERMOS_DIR || '11. TI/16 - Termos de Responsabilidade/Termo de Responsabilidade';
+const FOLDERS = { deliveryPdf: '1 - Termo de Responsabilidade (pdf)', word: '2 - Termo de Responsabilidade (word)', returnPdf: '3 - Termo de Responsabilidade - Devolução (pdf)' } as const;
+const safeName = (n: string) => n.replace(/[\\/:*?"<>|;]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/** Copia o termo assinado para a pasta de rede, sem sobrescrever arquivos existentes. Falhas ficam no histórico do termo. */
+export async function archiveToSmb(termId: string): Promise<void> {
+  try {
+    const t = await getTermRow(termId);
+    if (t.status !== 'SIGNED') return;
+    const who = safeName((t.employee as unknown as EmployeeSnap).name);
+    const { docx } = await buildDoc(termId, { signature: true });
+    const { pdf } = await buildPdf(termId, { signature: true });
+    const base = TERMOS_BASE();
+    const saved: string[] = [];
+    if (t.kind === 'RETURN') {
+      saved.push(await putFileUnique(pdf, `${base}/${FOLDERS.returnPdf}`, `Termo de Responsabilidade - Devolução - ${who}`, 'pdf'));
+    } else {
+      saved.push(await putFileUnique(pdf, `${base}/${FOLDERS.deliveryPdf}`, `Termo de Responsabilidade - ${who}`, 'pdf'));
+      saved.push(await putFileUnique(docx, `${base}/${FOLDERS.word}`, `FR-GA-TI-001 - TR - ${who}`, 'docx'));
+    }
+    await log(termId, 'Sistema', `Cópia salva na pasta de rede: ${saved.join(' · ')}`, { smbPath: saved[0] });
+  } catch (e) {
+    await log(termId, 'Sistema', `Falha ao salvar na pasta de rede: ${e instanceof Error ? e.message : e}`).catch(() => undefined);
+  }
+}
