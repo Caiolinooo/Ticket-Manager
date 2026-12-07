@@ -91,6 +91,8 @@ model ExternalTrace {
   status           String    // "PENDING_APPROVAL" | "APPROVED" | "IGNORED"
   /// Caixa monitorada (UPN) que recebeu a mensagem — usado no filtro por técnico
   accountUpn       String?
+  /// JSON da triagem feita na varredura (título, categoria, prioridade, resumo) — reaproveitado ao gerar o ticket
+  aiAnalysis       String?
   receivedAt       DateTime  @default(now())
 
   ticket           Ticket?   @relation(fields: [ticketId], references: [id], onDelete: SetNull)

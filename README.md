@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.8.4  
+**Versão:** 1.9.0  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -10,13 +10,14 @@ Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exc
 
 ## Visão geral
 
-O Ticket Manager monitora contas autorizadas, importa mensagens como *external traces*, analisa com IA (Gemini com fallback) e permite que operadores aprovem, ignorem ou convertam itens em tickets.
+O Ticket Manager monitora contas autorizadas, importa mensagens como *external traces*, analisa com IA (provedor escolhido no Admin, com reserva) e permite que operadores aprovem, ignorem ou convertam itens em tickets.
 
 Principais capacidades:
 
 - Sync de inbox Exchange (`Mail.Read`)
 - Sync de chats e canais Teams (`Chat.Read.All`, `ChannelMessage.Read.All`, `Team.ReadBasic.All`)
-- Triagem IA com prioridade Gemini → Custom AI → Mock
+- Triagem IA: provedor escolhido no Admin → o outro como reserva → Mock
+- **Resolução redigida pela IA** ao fechar o chamado, e revisão em lote dos encerrados sem resolução
 - Painel Admin (configuração, sync manual, revisão de traces)
 - Operadores ADMIN e TECHNICIAN (técnicos via Portal)
 - Relatórios & KPIs unificados do setor (SLA, MTTR, MTTFR, export Excel)
@@ -228,13 +229,25 @@ Os defaults de código usam `user@example.com` apenas como fallback de demo. Em 
 
 ## Prioridade de IA
 
-Ordem fixa em `src/lib/ai.ts`:
+Ordem definida em `src/lib/ai.ts`:
 
-1. **Gemini** — se existir `gemini_api_key` (SystemConfig) ou `GEMINI_API_KEY` (env), independentemente de `ai_provider=CUSTOM`
-2. **Custom AI** — URL OpenAI-compatible; timeout 8s; rejeita HTML/non-JSON
+1. **O provedor escolhido** em *Admin → Configurações de IA* (`ai_provider`): **Gemini** (`gemini_api_key` no SystemConfig ou `GEMINI_API_KEY` no env) ou **Custom AI** (URL OpenAI-compatible; rejeita HTML/non-JSON)
+2. **O outro provedor**, se configurado, como reserva
 3. **Mock** — heurística por palavras-chave
 
-Modelos Gemini tentados em sequência (ex.: `gemini-3.5-flash` → `2.5` → `2.0` → `1.5` → `flash-latest`).
+Cada provedor tem até 30 s para responder (12 s ao gerar ticket de uma pendência antiga). O log mostra quem respondeu e em quanto tempo (`[AI] CUSTOM ok em 3345ms`).
+
+Modelos Gemini tentados em sequência (ex.: `gemini-3.5-flash` → `2.5` → `2.0` → `1.5` → `flash-latest`). O plano gratuito do Gemini aceita poucas requisições por dia; esgotada a cota, as chamadas caem na reserva.
+
+### Onde a IA é usada
+
+- **Varredura** (Teams/Exchange): decide se a mensagem é pendência e grava a triagem (título, categoria, prioridade, resumo) em `ExternalTrace.aiAnalysis`.
+- **Gerar Ticket**: reaproveita a triagem gravada, sem chamar a IA de novo. Só chama se a pendência é anterior à 1.9.0 ou se na varredura nenhuma IA respondeu.
+- **Direct Fix**: relatório de correção ao abrir um chamado (`POST /api/ai/suggest-fix`); fica guardado na sessão do navegador.
+- **Resolução**: ao fechar um chamado, a IA redige a resolução a partir do relato, da conversa e do que o técnico digitou (`POST /api/ai/suggest-resolution`). Só o técnico grava. Se o chamado não mostra o que foi feito, o texto termina com `[confirmar ação executada]`.
+- **Encerrados sem resolução**: na fila de tickets, o atalho *N sem resolução* lista os chamados fechados com resolução vazia ou genérica, pede sugestões em lote e salva só os textos revisados.
+
+Requisito: migration `prisma/migrations/20261207_trace_ai_analysis/migration.sql` aplicada **antes** de subir o código.
 
 ---
 
@@ -337,8 +350,8 @@ Dependências de terceiros (`node_modules`) permanecem sob as licenças dos resp
 |---------|----------------|------|
 | Teams sync 0 itens / 403 | Falta Application permission ou Admin Consent | Conceder `Chat.Read.All`, `ChannelMessage.Read.All`, `Team.ReadBasic.All` + consent |
 | API responde 502 no sync | Graph falhou; erros não são mais engolidos | Ver `errors`/`warnings` no JSON e logs PM2 |
-| IA lenta / HTML na Custom AI | URL Custom devolve HTML (não JSON) | Garantir Gemini key; Custom só é fallback |
-| `ai_provider=CUSTOM` mas usa Gemini | Comportamento esperado se houver key Gemini | Remover key só se quiser forçar Custom |
+| IA lenta / HTML na Custom AI | URL Custom devolve HTML (não JSON) | Corrigir a URL ou escolher Gemini em Configurações de IA |
+| IA responde com texto genérico | Cota diária do Gemini esgotada (`429`) e sem reserva | Configurar a Custom AI ou escolher outro provedor |
 | Token Graph inválido | Secrets errados ou com aspas | Conferir `MS_GRAPH_*` sem aspas extras |
 | Build falha no server | Dependências / Prisma desatualizados | `npm install && npx prisma generate && npm run build` |
 
@@ -352,7 +365,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.8.4**)
-- Tags Git: `v1.8.4`, …
+- Semântico em `package.json` (atual: **1.9.0**)
+- Tags Git: `v1.9.0`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

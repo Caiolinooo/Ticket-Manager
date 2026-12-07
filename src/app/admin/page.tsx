@@ -26,6 +26,8 @@ import { KpiDashboard } from '@/components/kpi-dashboard';
 import { InventoryDashboard } from '@/components/inventory-dashboard';
 import { TermsDashboard } from '@/components/terms-dashboard';
 import { errMsg } from '@/lib/errors';
+import { ResolutionBackfill } from '@/components/resolution-backfill';
+import { needsResolution } from '@/lib/ticket-resolution';
 
 interface UserInfo {
   id: string;
@@ -186,6 +188,9 @@ export default function AdminDashboard() {
   // AI Direct Fix
   const [aiFixText, setAiFixText] = useState<string>('');
   const [aiFixLoading, setAiFixLoading] = useState(false);
+  /** Sugestões já geradas nesta sessão (por ticket): reabrir um chamado não chama a IA de novo. */
+  const aiFixCache = useRef(new Map<string, string>());
+  const aiFixRequest = useRef(0);
   
   // Chat input
   const [chatMessage, setChatMessage] = useState('');
@@ -194,6 +199,8 @@ export default function AdminDashboard() {
   // Sync / Integration State
   const [syncing, setSyncing] = useState(false);
   const [syncResult, setSyncResult] = useState<{ success: boolean; msg: string } | null>(null);
+  /** Pendências com "Gerar Ticket"/"Ignorar" em andamento. */
+  const [busyTraces, setBusyTraces] = useState<string[]>([]);
 
   // Simulator Form States
   const [simPlatform, setSimPlatform] = useState<'TEAMS' | 'EXCHANGE'>('TEAMS');
@@ -242,6 +249,10 @@ export default function AdminDashboard() {
   const [showResolutionModal, setShowResolutionModal] = useState(false);
   const [resolutionText, setResolutionText] = useState('');
   const [pendingCloseStatus, setPendingCloseStatus] = useState<string | null>(null);
+  const [resolutionAiLoading, setResolutionAiLoading] = useState(false);
+  const [resolutionAiHint, setResolutionAiHint] = useState('');
+  const resolutionAiRequest = useRef(0);
+  const [showBackfill, setShowBackfill] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -492,35 +503,19 @@ export default function AdminDashboard() {
         }
         setUser(userData.user);
 
-        const ticketsRes = await fetch('/api/tickets', { credentials: 'include' });
-        if (ticketsRes.ok) {
-          const ticketsData = await ticketsRes.json();
-          setTickets(ticketsData.tickets || []);
-        }
-
-        // Unified sector KPIs — same totals for ADMIN and TECHNICIAN
-        const kpiRes = await fetch('/api/kpi', { credentials: 'include' });
-        if (kpiRes.ok) {
-          const kpiData = await kpiRes.json();
-          setSectorTickets(kpiData.tickets || []);
-        }
-
-        const agentsRes = await fetch('/api/users', { credentials: 'include' });
-        if (agentsRes.ok) {
-          const agentsData = await agentsRes.json();
-          setAgents(agentsData.agents);
-        }
-
-        const tracesRes = await fetch('/api/integrations/pending', { credentials: 'include' });
-        if (tracesRes.ok) {
-          const tracesData = await tracesRes.json();
-          setPendingTraces(tracesData.pendingTraces);
-        }
-
-        if (canManageSettings(userData.user)) {
-          await loadSettings();
-          await loadTechnicians();
-        }
+        // Tudo de uma vez: cada consulta leva o seu tempo no banco, em fila elas somavam.
+        const getJson = async (url: string) => {
+          const res = await fetch(url, { credentials: 'include' });
+          return res.ok ? res.json() : null;
+        };
+        await Promise.all([
+          getJson('/api/tickets').then((d) => d && setTickets(d.tickets || [])),
+          // Unified sector KPIs — same totals for ADMIN and TECHNICIAN
+          getJson('/api/kpi').then((d) => d && setSectorTickets(d.tickets || [])),
+          getJson('/api/users').then((d) => d && setAgents(d.agents)),
+          getJson('/api/integrations/pending').then((d) => d && setPendingTraces(d.pendingTraces)),
+          ...(canManageSettings(userData.user) ? [loadSettings(), loadTechnicians()] : []),
+        ]);
       } catch (err) {
         console.error('Error loading initial data:', err instanceof Error ? errMsg(err) : err);
         router.replace('/');
@@ -529,9 +524,18 @@ export default function AdminDashboard() {
     loadData();
   }, [router]);
 
-  const loadAiFix = useCallback(async (ticketId: string) => {
+  const loadAiFix = useCallback(async (ticketId: string, force = false) => {
+    // Só a resposta do pedido mais recente vale: trocar de chamado no meio não mistura as sugestões.
+    const request = ++aiFixRequest.current;
+    const cached = force ? undefined : aiFixCache.current.get(ticketId);
+    if (cached) {
+      setAiFixText(cached);
+      setAiFixLoading(false);
+      return;
+    }
     setAiFixLoading(true);
     setAiFixText('');
+    let text: string;
     try {
       const res = await fetch('/api/ai/suggest-fix', {
         method: 'POST',
@@ -540,15 +544,17 @@ export default function AdminDashboard() {
       });
       const data = await res.json();
       if (res.ok) {
-        setAiFixText(data.suggestion);
+        text = data.suggestion;
+        aiFixCache.current.set(ticketId, text);
       } else {
-        setAiFixText('Não foi possível gerar soluções recomendadas pela IA.');
+        text = 'Não foi possível gerar soluções recomendadas pela IA.';
       }
     } catch {
-      setAiFixText('Erro na comunicação com a API de IA.');
-    } finally {
-      setAiFixLoading(false);
+      text = 'Erro na comunicação com a API de IA.';
     }
+    if (request !== aiFixRequest.current) return;
+    setAiFixText(text);
+    setAiFixLoading(false);
   }, []);
 
   const selectedMessages = selectedTicket?.messages;
@@ -634,28 +640,39 @@ export default function AdminDashboard() {
     }
   };
 
+  const showPendingResult = (success: boolean, msg: string) => {
+    setSyncResult({ success, msg });
+    setTimeout(() => setSyncResult(null), 6000);
+  };
+
   const handleApproveTrace = async (traceId: string) => {
+    if (busyTraces.includes(traceId)) return;
+    setBusyTraces((ids) => [...ids, traceId]);
     try {
       const res = await fetch('/api/integrations/approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ traceId })
       });
-      
+
       const data = await res.json();
       if (res.ok) {
-        setPendingTraces(pendingTraces.filter(t => t.id !== traceId));
-        setTickets([data.ticket, ...tickets]);
-        alert(`✅ Ticket "${data.ticket.title}" criado com sucesso!`);
+        setPendingTraces((traces) => traces.filter(t => t.id !== traceId));
+        setTickets((list) => [data.ticket, ...list]);
+        showPendingResult(true, `Ticket "${data.ticket.title}" criado.`);
       } else {
-        alert('Erro ao aprovar: ' + data.error);
+        showPendingResult(false, 'Erro ao gerar o ticket: ' + data.error);
       }
     } catch (err) {
-      console.error(err);
+      showPendingResult(false, 'Erro ao gerar o ticket: ' + errMsg(err));
+    } finally {
+      setBusyTraces((ids) => ids.filter((id) => id !== traceId));
     }
   };
 
   const handleIgnoreTrace = async (traceId: string) => {
+    if (busyTraces.includes(traceId)) return;
+    setBusyTraces((ids) => [...ids, traceId]);
     try {
       const res = await fetch('/api/integrations/ignore', {
         method: 'POST',
@@ -664,14 +681,54 @@ export default function AdminDashboard() {
       });
 
       if (res.ok) {
-        setPendingTraces(pendingTraces.filter(t => t.id !== traceId));
+        setPendingTraces((traces) => traces.filter(t => t.id !== traceId));
       } else {
         const data = await res.json();
-        alert('Erro ao ignorar: ' + data.error);
+        showPendingResult(false, 'Erro ao ignorar: ' + data.error);
       }
     } catch (err) {
-      console.error(err);
+      showPendingResult(false, 'Erro ao ignorar: ' + errMsg(err));
+    } finally {
+      setBusyTraces((ids) => ids.filter((id) => id !== traceId));
     }
+  };
+
+  /**
+   * Pede à IA o texto da resolução. `notes` = o que o técnico já digitou (a IA só redige melhor).
+   * Sem notes (abertura do modal), o texto só entra se o campo ainda estiver vazio.
+   */
+  const draftResolutionWithAi = async (ticketId: string, notes: string) => {
+    const request = ++resolutionAiRequest.current;
+    setResolutionAiLoading(true);
+    setResolutionAiHint('');
+    let hint = '';
+    try {
+      const res = await fetch('/api/ai/suggest-resolution', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ticketId, notes }),
+      });
+      const data = await res.json();
+      if (request !== resolutionAiRequest.current) return;
+      if (res.ok && data.fromAi && data.suggestion) {
+        setResolutionText((current) => (notes || !current.trim() ? data.suggestion : current));
+        hint = 'Texto redigido pela IA — confira e ajuste antes de fechar.';
+      } else {
+        hint = 'A IA não respondeu agora. Escreva a resolução ou tente de novo.';
+      }
+    } catch {
+      hint = 'A IA não respondeu agora. Escreva a resolução ou tente de novo.';
+    }
+    if (request !== resolutionAiRequest.current) return;
+    setResolutionAiHint(hint);
+    setResolutionAiLoading(false);
+  };
+
+  const closeResolutionModal = () => {
+    resolutionAiRequest.current++; // descarta resposta da IA que ainda esteja a caminho
+    setResolutionAiLoading(false);
+    setResolutionAiHint('');
+    setShowResolutionModal(false);
   };
 
   const handleUpdateTicketMeta = async (fields: {
@@ -686,8 +743,9 @@ export default function AdminDashboard() {
     const isClosing = fields.status === 'RESOLVED' || fields.status === 'CLOSED';
     if (isClosing && !selectedTicket.resolution && !fields.resolution) {
       setPendingCloseStatus(fields.status!);
-      setResolutionText(aiFixText ? aiFixText.substring(0, 500) : '');
+      setResolutionText('');
       setShowResolutionModal(true);
+      void draftResolutionWithAi(selectedTicket.id, '');
       return;
     }
 
@@ -716,7 +774,7 @@ export default function AdminDashboard() {
 
   const handleConfirmResolution = async () => {
     if (!selectedTicket || !pendingCloseStatus) return;
-    setShowResolutionModal(false);
+    closeResolutionModal();
     await handleUpdateTicketMeta({
       status: pendingCloseStatus,
       resolution: resolutionText.trim() || 'Sem descrição de resolução informada.',
@@ -827,6 +885,14 @@ export default function AdminDashboard() {
     return matchesSearch && matchesStatus && matchesPriority;
   });
 
+  /** Encerrados com resolução vazia ou genérica (lote "Sem resolução"). */
+  const ticketsMissingResolution = tickets.filter(needsResolution);
+
+  const handleBackfillSaved = (ticketId: string, resolution: string) => {
+    setTickets((list) => list.map((t) => (t.id === ticketId ? { ...t, resolution } : t)));
+    setSelectedTicket((cur) => (cur?.id === ticketId ? { ...cur, resolution } : cur));
+  };
+
   const getPriorityBadge = (priority: string) => {
     switch (priority) {
       case 'URGENT':
@@ -865,6 +931,14 @@ export default function AdminDashboard() {
   return (
     <div className="flex-1 flex flex-col h-screen overflow-hidden">
 
+      {showBackfill && (
+        <ResolutionBackfill
+          tickets={ticketsMissingResolution}
+          onSaved={handleBackfillSaved}
+          onClose={() => setShowBackfill(false)}
+        />
+      )}
+
       {/* Resolution Modal */}
       {showResolutionModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
@@ -881,17 +955,36 @@ export default function AdminDashboard() {
               onChange={(e) => setResolutionText(e.target.value)}
               rows={5}
               className="block w-full px-4 py-3 bg-slate-950 border border-white/10 rounded-xl text-white text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 resize-none"
-              placeholder="Ex: Realizado reset de senha no SAP via transação SU01. Conta desbloqueada no AD. Usuário confirmou acesso."
+              placeholder={resolutionAiLoading
+                ? 'A IA está redigindo a resolução… você já pode escrever se preferir.'
+                : 'Ex: Realizado reset de senha no SAP via transação SU01. Conta desbloqueada no AD. Usuário confirmou acesso.'}
             />
+            <div className="flex items-center justify-between gap-3 -mt-2">
+              <p className="text-[10px] text-slate-500 leading-relaxed">
+                {resolutionAiLoading
+                  ? 'IA redigindo…'
+                  : resolutionAiHint || 'Dica: escreva só o que fez (ex.: "troquei o toner") e peça para a IA redigir.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => selectedTicket && draftResolutionWithAi(selectedTicket.id, resolutionText.trim())}
+                disabled={resolutionAiLoading}
+                className="shrink-0 flex items-center gap-1 px-3 py-1.5 bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-300 border border-indigo-500/20 rounded-lg text-[10px] font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Sparkles className={`h-3 w-3 ${resolutionAiLoading ? 'animate-pulse' : ''}`} />
+                {resolutionText.trim() ? 'Redigir com IA' : 'Gerar com IA'}
+              </button>
+            </div>
             <div className="flex gap-3">
               <button
                 onClick={handleConfirmResolution}
-                className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition-all cursor-pointer"
+                disabled={resolutionAiLoading && !resolutionText.trim()}
+                className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-xs transition-all cursor-pointer disabled:opacity-50 disabled:cursor-wait"
               >
                 Fechar Chamado com Resolução
               </button>
               <button
-                onClick={() => { setShowResolutionModal(false); setPendingCloseStatus(null); }}
+                onClick={() => { closeResolutionModal(); setPendingCloseStatus(null); }}
                 className="px-4 py-2.5 bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 rounded-xl text-xs cursor-pointer"
               >
                 Cancelar
@@ -1081,7 +1174,18 @@ export default function AdminDashboard() {
                       <option value="URGENT">Urgente</option>
                     </select>
                   </div>
-                  <p className="text-[10px] text-slate-500">{filteredTickets.length} ticket(s) encontrado(s)</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] text-slate-500">{filteredTickets.length} ticket(s) encontrado(s)</p>
+                    {ticketsMissingResolution.length > 0 && (
+                      <button
+                        onClick={() => setShowBackfill(true)}
+                        className="flex items-center gap-1 text-[10px] font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
+                        title="Chamados encerrados com a resolução vazia ou genérica"
+                      >
+                        <Sparkles className="h-3 w-3" /> {ticketsMissingResolution.length} sem resolução
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Ticket rows */}
@@ -1318,7 +1422,7 @@ export default function AdminDashboard() {
                             <Bot className="h-4 w-4 animate-pulse" /> IA - Direct Fix
                           </h3>
                           <button
-                            onClick={() => loadAiFix(selectedTicket.id)}
+                            onClick={() => loadAiFix(selectedTicket.id, true)}
                             disabled={aiFixLoading}
                             className="text-[10px] text-slate-400 hover:text-indigo-400 flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
                             title="Recarregar sugestões"
@@ -1427,13 +1531,17 @@ export default function AdminDashboard() {
                         <div className="flex sm:flex-col gap-2 w-full sm:w-auto shrink-0">
                           <button
                             onClick={() => handleApproveTrace(trace.id)}
-                            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs transition-all cursor-pointer shadow-lg shadow-emerald-600/10"
+                            disabled={busyTraces.includes(trace.id)}
+                            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-xl text-xs transition-all cursor-pointer shadow-lg shadow-emerald-600/10 disabled:opacity-60 disabled:cursor-wait"
                           >
-                            <Check className="h-4 w-4" /> Gerar Ticket
+                            {busyTraces.includes(trace.id)
+                              ? <><RefreshCw className="h-4 w-4 animate-spin" /> Gerando…</>
+                              : <><Check className="h-4 w-4" /> Gerar Ticket</>}
                           </button>
                           <button
                             onClick={() => handleIgnoreTrace(trace.id)}
-                            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 py-2.5 px-4 bg-white/5 hover:bg-red-500/10 hover:text-red-400 border border-white/5 hover:border-red-500/20 text-slate-300 font-semibold rounded-xl text-xs transition-all cursor-pointer"
+                            disabled={busyTraces.includes(trace.id)}
+                            className="flex-1 sm:flex-initial flex items-center justify-center gap-1.5 py-2.5 px-4 bg-white/5 hover:bg-red-500/10 hover:text-red-400 border border-white/5 hover:border-red-500/20 text-slate-300 font-semibold rounded-xl text-xs transition-all cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                           >
                             <X className="h-4 w-4" /> Ignorar
                           </button>

@@ -1,9 +1,20 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { prisma } from '@/lib/db';
-import { analyzeIncomingMessage } from '@/lib/ai';
+import { analyzeIncomingMessage, type MessageAnalysis } from '@/lib/ai';
 import { getSession } from '@/lib/auth';
 import { canApproveIntegrations } from '@/lib/permissions';
 import { errMsg } from '@/lib/errors';
+
+/** Triagem gravada na varredura; ignora a de palavra-chave (MOCK) para dar outra chance à IA. */
+function parseSavedAnalysis(raw: string | null): MessageAnalysis | null {
+  if (!raw) return null;
+  try {
+    const saved = JSON.parse(raw) as MessageAnalysis;
+    return saved.title && saved.provider && saved.provider !== 'MOCK' ? saved : null;
+  } catch {
+    return null;
+  }
+}
 
 export async function POST(request: Request) {
   try {
@@ -54,13 +65,17 @@ export async function POST(request: Request) {
       });
     }
 
-    // 4. Run AI analysis on full grouped context (title/category/priority)
-    const analysis = await analyzeIncomingMessage(
-      trace.rawContent,
-      employee.name,
-      trace.platform === 'EXCHANGE' ? 'EXCHANGE' : 'TEAMS',
-      { conversationId: trace.conversationId || undefined }
-    );
+    // 4. Triagem (título/categoria/prioridade): reaproveita a que a varredura já gravou na pendência.
+    //    Só chama a IA de novo se a pendência é antiga (sem triagem salva) ou se na hora nenhuma IA respondeu.
+    const saved = parseSavedAnalysis(trace.aiAnalysis);
+    const analysis =
+      saved ||
+      (await analyzeIncomingMessage(
+        trace.rawContent,
+        employee.name,
+        trace.platform === 'EXCHANGE' ? 'EXCHANGE' : 'TEAMS',
+        { conversationId: trace.conversationId || undefined, timeoutMs: 12000 }
+      ));
 
     // 5. Create Ticket — description keeps the full grouped thread context
     const ticket = await prisma.ticket.create({
@@ -75,12 +90,12 @@ export async function POST(request: Request) {
         source: trace.platform,
         externalReferenceId: trace.externalId,
         createdById: employee.id,
-        accountUpn: (trace as { accountUpn?: string | null }).accountUpn || null,
+        accountUpn: trace.accountUpn || null,
       }
     });
 
     // 6. Update trace
-    await prisma.externalTrace.update({
+    const approvedTrace = await prisma.externalTrace.update({
       where: { id: trace.id },
       data: {
         status: 'APPROVED',
@@ -88,26 +103,32 @@ export async function POST(request: Request) {
       }
     });
 
-    // 7. Write Audit Log — prefer acting operator session
-    try {
-      const auditorId =
-        session?.id ||
-        (await prisma.supportUser.findFirst({ where: { role: 'ADMIN' } }))?.id ||
-        employee.id;
-      await prisma.auditLog.create({
-        data: {
-          userId: auditorId,
-          action: 'TICKET_CREATE_FROM_INTEGRATION',
-          details: `Ticket "${ticket.title}" (${ticket.id}) criado a partir de pendência do ${trace.platform} de ${trace.originalSender}.`,
-        }
-      });
-    } catch (auditError) {
-      console.error('Approve trace audit log error (non-critical):', auditError);
-    }
+    // 7. Audit log depois da resposta — não segura a tela de quem aprovou
+    const auditorId = session?.id || employee.id;
+    after(async () => {
+      try {
+        await prisma.auditLog.create({
+          data: {
+            userId: auditorId,
+            action: 'TICKET_CREATE_FROM_INTEGRATION',
+            details: `Ticket "${ticket.title}" (${ticket.id}) criado a partir de pendência do ${trace.platform} de ${trace.originalSender}.`,
+          }
+        });
+      } catch (auditError) {
+        console.error('Approve trace audit log error (non-critical):', auditError);
+      }
+    });
 
+    // Mesmo formato de GET /api/tickets: a fila do admin usa creator/messages/externalTraces de cada ticket.
     return NextResponse.json({
       success: true,
-      ticket
+      ticket: {
+        ...ticket,
+        creator: { id: employee.id, name: employee.name, email: employee.email },
+        assignee: null,
+        messages: [],
+        externalTraces: [approvedTrace],
+      },
     });
   } catch (error) {
     console.error('Approve trace error:', error);

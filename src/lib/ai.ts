@@ -1,6 +1,7 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { prisma } from '@/lib/db';
 import { normalizeReportCategory, SGI_CATEGORY_COLUMNS } from '@/lib/ticket-categories';
+import { RESOLUTION_TO_CONFIRM } from '@/lib/ticket-resolution';
 
 export interface MessageAnalysis {
   isIssue: boolean;
@@ -10,14 +11,21 @@ export interface MessageAnalysis {
   priority: string;
   title: string;
   summary: string;
+  /** Quem respondeu. MOCK = triagem por palavra-chave (nenhuma IA respondeu). */
+  provider?: ResolvedProvider;
 }
 
 export interface AnalyzeContext {
   conversationId?: string;
   existingPendingSummary?: string;
+  /** Tempo máximo por provedor (ms). Padrão: AI_TIMEOUT_MS. */
+  timeoutMs?: number;
 }
 
-type ResolvedProvider = 'GEMINI' | 'CUSTOM' | 'MOCK';
+export type ResolvedProvider = 'GEMINI' | 'CUSTOM' | 'MOCK';
+
+/** Tempo máximo de resposta de cada provedor; cabe um relatório completo de um modelo de nuvem. */
+const AI_TIMEOUT_MS = 30000;
 
 /** Modelo enviado à IA personalizada quando o campo "Modelo" fica vazio. */
 const DEFAULT_CUSTOM_AI_MODEL = 'gpt-4o-mini';
@@ -53,26 +61,32 @@ async function getAiConfig() {
 }
 
 /**
- * Business priority:
- * 1) Gemini when a key exists (env or SystemConfig), regardless of ai_provider=CUSTOM
- * 2) Custom AI URL only as fallback / when Gemini key is absent
- * 3) Smart Mock keywords
+ * Ordem dos provedores:
+ * 1) o escolhido em Admin → Configurações de IA (ai_provider), se estiver configurado
+ * 2) o outro, como reserva
+ * 3) triagem por palavra-chave (MOCK)
  */
 function resolveProviderOrder(config: Awaited<ReturnType<typeof getAiConfig>>): ResolvedProvider[] {
-  const order: ResolvedProvider[] = [];
-  if (config.gemini_api_key) order.push('GEMINI');
-  if (config.custom_ai_url) order.push('CUSTOM');
-  order.push('MOCK');
-  return order;
+  const available: ResolvedProvider[] = [];
+  if (config.gemini_api_key) available.push('GEMINI');
+  if (config.custom_ai_url) available.push('CUSTOM');
+  const preferred: ResolvedProvider = config.ai_provider === 'CUSTOM' ? 'CUSTOM' : 'GEMINI';
+  available.sort((a, b) => Number(b === preferred) - Number(a === preferred));
+  return [...available, 'MOCK'];
 }
 
 /**
  * Standard OpenAI format calling helper for custom APIs.
  * Rejects HTML/non-JSON immediately; the timeout leaves room for a cloud model to write a full audit report.
  */
-async function callCustomAi(url: string, apiKey: string, prompt: string, model: string): Promise<string> {
+async function callCustomAi(
+  url: string,
+  apiKey: string,
+  prompt: string,
+  model: string,
+  timeoutMs = AI_TIMEOUT_MS
+): Promise<string> {
   const controller = new AbortController();
-  const timeoutMs = 30000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -134,13 +148,13 @@ const GEMINI_MODEL_CANDIDATES = [
   'gemini-flash-latest',
 ] as const;
 
-async function callGemini(apiKey: string, prompt: string): Promise<string> {
+async function callGemini(apiKey: string, prompt: string, timeoutMs = AI_TIMEOUT_MS): Promise<string> {
   const ai = new GoogleGenerativeAI(apiKey);
   let lastError: unknown;
 
   for (const modelName of GEMINI_MODEL_CANDIDATES) {
     try {
-      const geminiModel = ai.getGenerativeModel({ model: modelName });
+      const geminiModel = ai.getGenerativeModel({ model: modelName }, { timeout: timeoutMs });
       const result = await geminiModel.generateContent(prompt);
       console.log(`[AI] Gemini model ok: ${modelName}`);
       return result.response.text().trim();
@@ -160,17 +174,65 @@ async function callGemini(apiKey: string, prompt: string): Promise<string> {
     : new Error('All Gemini model candidates failed');
 }
 
+/** Modelos às vezes devolvem lista onde se pede um valor: fica o primeiro. */
+function asText(value: unknown): string {
+  const v = Array.isArray(value) ? value[0] : value;
+  return typeof v === 'string' ? v.trim() : '';
+}
+
+/** Recorta o objeto JSON da resposta (ignora cercas de markdown e texto em volta). */
+function extractJson(resultText: string): string {
+  const start = resultText.indexOf('{');
+  const end = resultText.lastIndexOf('}');
+  return start >= 0 && end > start ? resultText.slice(start, end + 1) : resultText.trim();
+}
+
 function parseAnalysisJson(resultText: string, text: string, sourceLabel: string): MessageAnalysis {
-  const cleanJson = resultText.replace(/^```json\s*/i, '').replace(/```$/, '').trim();
-  const parsed = JSON.parse(cleanJson);
+  const parsed = JSON.parse(extractJson(resultText));
+  const priority = asText(parsed.priority).toUpperCase();
   return {
     isIssue: !!parsed.isIssue,
     isContinuation: !!parsed.isContinuation,
-    category: normalizeReportCategory(parsed.category || 'Geral'),
-    priority: parsed.priority || 'MEDIUM',
-    title: parsed.title || `Chamado Detectado via ${sourceLabel}`,
-    summary: parsed.summary || text.substring(0, 150),
+    category: normalizeReportCategory(asText(parsed.category) || 'Geral'),
+    priority: ['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(priority) ? priority : 'MEDIUM',
+    title: asText(parsed.title) || `Chamado Detectado via ${sourceLabel}`,
+    summary: asText(parsed.summary) || text.substring(0, 150),
   };
+}
+
+/**
+ * Tenta os provedores na ordem configurada e devolve a primeira resposta que `parse` aceitar.
+ * `null` = nenhuma IA respondeu (quem chama decide o texto reserva).
+ */
+async function runAi<T>(
+  tag: string,
+  prompt: string,
+  parse: (text: string, provider: ResolvedProvider) => T,
+  timeoutMs = AI_TIMEOUT_MS
+): Promise<{ value: T; provider: ResolvedProvider } | null> {
+  const config = await getAiConfig();
+  const order = resolveProviderOrder(config);
+  console.log(`[${tag}] providerOrder=${order.join('→')} ai_provider_setting=${config.ai_provider}`);
+
+  for (const provider of order) {
+    if (provider === 'MOCK') break;
+    const started = Date.now();
+    try {
+      const text =
+        provider === 'GEMINI'
+          ? await callGemini(config.gemini_api_key, prompt, timeoutMs)
+          : await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt, config.custom_ai_model, timeoutMs);
+      const value = parse(text, provider);
+      console.log(
+        `[${tag}] ${provider} ok em ${Date.now() - started}ms` +
+          (provider === 'CUSTOM' ? ` model=${config.custom_ai_model}` : '')
+      );
+      return { value, provider };
+    } catch (err) {
+      console.error(`[${tag}] ${provider} falhou em ${Date.now() - started}ms, tentando o próximo:`, err);
+    }
+  }
+  return null;
 }
 
 function smartMockAnalysis(text: string, ctx?: AnalyzeContext): MessageAnalysis {
@@ -299,7 +361,7 @@ Responda ESTRITAMENTE em JSON puro (sem markdown):
 {
   "isIssue": boolean,
   "isContinuation": boolean,
-  "category": ${JSON.stringify([...SGI_CATEGORY_COLUMNS, 'Acessos', 'Redes', 'Geral'])} (escolha 1),
+  "category": "uma única opção, em texto, entre: ${[...SGI_CATEGORY_COLUMNS, 'Acessos', 'Redes', 'Geral'].join(' | ')}",
   "priority": "LOW" | "MEDIUM" | "HIGH" | "URGENT",
   "title": "título curto e profissional",
   "summary": "resumo técnico de 1 a 3 frases com base no contexto completo"
@@ -330,45 +392,16 @@ export async function analyzeIncomingMessage(
   }
 
   const prompt = buildTriagePrompt(text, sender, platform, ctx);
-
-  const config = await getAiConfig();
-  const order = resolveProviderOrder(config);
-  console.log(
-    `[AI] providerOrder=${order.join('→')} ai_provider_setting=${config.ai_provider} ` +
-      `geminiKey=${config.gemini_api_key ? 'yes' : 'no'} customUrl=${config.custom_ai_url ? 'yes' : 'no'} ` +
-      `continuationCtx=${ctx?.existingPendingSummary ? 'yes' : 'no'}`
+  const answer = await runAi(
+    'AI',
+    prompt,
+    (resultText, provider) => parseAnalysisJson(resultText, text, provider === 'GEMINI' ? 'Gemini' : 'Custom AI'),
+    ctx?.timeoutMs
   );
+  if (answer) return { ...answer.value, provider: answer.provider };
 
-  for (const provider of order) {
-    if (provider === 'GEMINI') {
-      try {
-        console.log('[AI] Calling Gemini API');
-        const resultText = await callGemini(config.gemini_api_key, prompt);
-        return parseAnalysisJson(resultText, text, 'Gemini');
-      } catch (err) {
-        console.error('[AI] Gemini failed, trying next provider:', err);
-        continue;
-      }
-    }
-
-    if (provider === 'CUSTOM') {
-      try {
-        console.log(`[AI] Calling Custom AI (fallback) at URL: ${config.custom_ai_url} model=${config.custom_ai_model}`);
-        const resultText = await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt, config.custom_ai_model);
-        return parseAnalysisJson(resultText, text, 'Custom AI');
-      } catch (err) {
-        console.error('[AI] Custom AI failed fast, trying next provider:', err);
-        continue;
-      }
-    }
-
-    if (provider === 'MOCK') {
-      console.log('[AI] Using Smart Mock keyword triage');
-      return smartMockAnalysis(text, ctx);
-    }
-  }
-
-  return smartMockAnalysis(text, ctx);
+  console.log('[AI] Using Smart Mock keyword triage');
+  return { ...smartMockAnalysis(text, ctx), provider: 'MOCK' };
 }
 
 function buildDirectFixPrompt(title: string, description: string, category: string): string {
@@ -464,33 +497,73 @@ Pendente de execução / validação com o solicitante.`;
  */
 export async function suggestDirectFix(title: string, description: string, category: string): Promise<string> {
   const prompt = buildDirectFixPrompt(title, description, category);
-
-  const config = await getAiConfig();
-  const order = resolveProviderOrder(config);
-  console.log(`[AI/fix] providerOrder=${order.join('→')} mode=audit-report`);
-
-  for (const provider of order) {
-    if (provider === 'GEMINI') {
-      try {
-        console.log('[AI/fix] Calling Gemini API (audit direct-fix)');
-        return await callGemini(config.gemini_api_key, prompt);
-      } catch (err) {
-        console.error('[AI/fix] Gemini failed, trying next provider:', err);
-        continue;
-      }
-    }
-
-    if (provider === 'CUSTOM') {
-      try {
-        console.log(`[AI/fix] Calling Custom AI (fallback) at URL: ${config.custom_ai_url} model=${config.custom_ai_model}`);
-        return await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt, config.custom_ai_model);
-      } catch (err) {
-        console.error('[AI/fix] Custom AI failed fast, trying next provider:', err);
-        continue;
-      }
-    }
-  }
+  const answer = await runAi('AI/fix', prompt, nonEmpty);
+  if (answer) return answer.value;
 
   console.log('[AI/fix] Using Smart Mock audit-style report');
   return smartMockDirectFix(title, description, category);
+}
+
+function nonEmpty(text: string): string {
+  const out = text.trim();
+  if (!out) throw new Error('resposta vazia');
+  return out;
+}
+
+export interface ResolutionInput {
+  title: string;
+  description: string;
+  category: string;
+  /** Conversa do chamado, já no formato "Nome: mensagem". */
+  messages: string[];
+  /** O que o técnico digitou no campo de resolução (pode ser só palavras-chave). */
+  notes?: string;
+}
+
+function buildResolutionPrompt(input: ResolutionInput): string {
+  const conversation = input.messages.length ? input.messages.join('\n') : '(sem mensagens no chamado)';
+  const notes = input.notes?.trim();
+  return `
+Você é um técnico de TI registrando a RESOLUÇÃO de um chamado encerrado. O texto vai para o histórico do chamado e para o relatório do setor.
+
+Escreva a resolução em português, texto corrido, de 1 a 4 frases, no passado ("Realizado...", "Reinstalado...", "Orientado o usuário a...").
+Sem markdown, sem título, sem saudação, sem repetir o enunciado do problema além do necessário.
+
+REGRAS:
+- Baseie-se SOMENTE no que está abaixo. Não invente ferramentas, sistemas, comandos, nomes ou passos.
+- ${
+    notes
+      ? 'As ANOTAÇÕES DO TÉCNICO dizem o que foi feito: elas mandam. Apenas redija de forma clara e profissional, sem acrescentar ações.'
+      : 'Use o que a conversa mostra que foi feito.'
+  }
+- Se o que foi feito não estiver claro, descreva só o que dá para afirmar e termine com "${RESOLUTION_TO_CONFIRM}".
+- Se o usuário confirmou que voltou a funcionar, diga isso.
+
+Chamado:
+- Título: "${input.title}"
+- Categoria: "${input.category}"
+- Descrição / relato original:
+"""
+${input.description.substring(0, 6000)}
+"""
+
+Conversa do chamado:
+"""
+${conversation.substring(0, 6000)}
+"""
+${notes ? `\nANOTAÇÕES DO TÉCNICO:\n"""\n${notes.substring(0, 2000)}\n"""\n` : ''}
+Responda apenas com o texto da resolução.
+`;
+}
+
+/**
+ * Redige a resolução do chamado para o técnico revisar antes de salvar.
+ * `fromAi=false` quando nenhuma IA respondeu: devolve as anotações do técnico (ou vazio), sem inventar.
+ */
+export async function suggestResolution(input: ResolutionInput): Promise<{ text: string; fromAi: boolean }> {
+  const answer = await runAi('AI/resolucao', buildResolutionPrompt(input), (text) =>
+    nonEmpty(text.replace(/^```\w*\s*|```\s*$/g, '').trim().replace(/^["“]|["”]$/g, ''))
+  );
+  if (answer) return { text: answer.value, fromAi: true };
+  return { text: input.notes?.trim() || '', fromAi: false };
 }

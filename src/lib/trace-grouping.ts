@@ -239,6 +239,7 @@ export async function upsertGroupedTrace(cluster: MessageCluster): Promise<Upser
         receivedAt: cluster.lastAt > existingPending.receivedAt ? cluster.lastAt : existingPending.receivedAt,
         channelOrSubject: cluster.channelOrSubject || undefined,
         status: 'PENDING_APPROVAL',
+        aiAnalysis: JSON.stringify(analysis),
         ...(cluster.accountUpn
           ? { accountUpn: cluster.accountUpn }
           : {}),
@@ -277,6 +278,7 @@ export async function upsertGroupedTrace(cluster: MessageCluster): Promise<Upser
       status: analysis.isIssue ? 'PENDING_APPROVAL' : 'IGNORED',
       receivedAt: cluster.lastAt,
       accountUpn: cluster.accountUpn || null,
+      aiAnalysis: JSON.stringify(analysis),
     },
   });
 

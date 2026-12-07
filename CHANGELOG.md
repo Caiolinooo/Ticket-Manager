@@ -5,6 +5,27 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.9.0] - 2026-12-07
+
+### Added
+- **Resolução redigida pela IA**: ao fechar um chamado, o campo de resolução já abre com um texto escrito pela IA a partir do relato e da conversa. O técnico pode digitar só o que fez ("troquei o toner") e clicar em **Redigir com IA**. Nada é salvo sem a confirmação do técnico; quando o chamado não mostra o que foi feito, a IA não inventa e termina o texto com `[confirmar ação executada]`.
+- **Encerrados sem resolução**: na fila de tickets, o atalho **N sem resolução** lista os chamados fechados com resolução vazia ou genérica, pede sugestões à IA em lote (**Sugerir todas com IA**) e salva só os textos revisados. Texto ainda com a marca "a confirmar" não é aceito.
+- Rota `POST /api/ai/suggest-resolution` e coluna `ExternalTrace.aiAnalysis` (migration `20261207_trace_ai_analysis`, aplicar antes do código).
+
+### Changed
+- **Gerar Ticket ficou imediato**: a triagem feita na varredura (título, categoria, prioridade, resumo) fica gravada na pendência e é reaproveitada. Antes a aprovação chamava a IA de novo e esperava de 4 a mais de 30 segundos. Pendências anteriores a esta versão ainda chamam a IA uma vez, com limite de 12 s por provedor.
+- **Ordem da IA segue a tela de Configurações**: o provedor selecionado em *Admin → Configurações de IA* é usado primeiro e o outro fica de reserva. Antes o Gemini era sempre o primeiro, mesmo com a cota gratuita diária (20 requisições) esgotada.
+- Botões **Gerar Ticket** e **Ignorar** mostram andamento e ficam bloqueados contra clique duplo; o resultado aparece na própria tela, sem caixa de alerta.
+- O painel carrega tickets, indicadores, usuários e pendências em paralelo ao abrir.
+- **Direct Fix** não chama a IA de novo ao reabrir um chamado já consultado na sessão; trocar de chamado no meio da resposta não mistura as sugestões.
+- Gemini passa a ter tempo máximo de resposta (30 s), como a IA personalizada. O log informa o provedor que respondeu e o tempo.
+- `package.json` → **1.9.0**.
+
+### Fixed
+- A resposta da IA personalizada era descartada quando o modelo devolvia a categoria como lista, e o ticket saía com título genérico por palavra-chave. A leitura da resposta agora aceita lista, texto em volta do JSON e prioridade fora do padrão.
+- O ticket recém-criado a partir de uma pendência voltava sem solicitante, o que podia quebrar a fila de tickets ao exibi-lo sem recarregar a página.
+- A resolução sugerida ao fechar deixou de ser o relatório do Direct Fix cortado em 500 caracteres.
+
 ## [1.8.4] - 2026-12-07
 
 ### Added
