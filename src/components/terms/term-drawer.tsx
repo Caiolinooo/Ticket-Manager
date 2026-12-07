@@ -12,10 +12,17 @@ const EMP_FIELDS: [keyof Employee, string][] = [
 ];
 const EMPTY_COND: Condition = { perfeito: true, defeito: false, defeitoTexto: '', faltando: false, faltandoTexto: '' };
 
-export function TermDrawer({ term, admin, related = [], onClose, onChanged, onSign, onReturn }: {
-  term: Term; admin: boolean; related?: Term[]; onClose: () => void; onChanged: (t: Term) => void; onSign: (t: Term) => void; onReturn: (t: Term) => void;
+export function TermDrawer({ term, admin, related = [], onClose, onChanged, onOpen, onSign, onReturn }: {
+  term: Term; admin: boolean; related?: Term[]; onClose: () => void; onChanged: (t: Term) => void; onOpen?: (id: string) => void;
+  /** `together`: assinar junto os outros termos em aberto da mesma pessoa */
+  onSign: (t: Term, together: boolean) => void; onReturn: (t: Term) => void;
 }) {
   const open = term.status === 'DRAFT' || term.status === 'PENDING';
+  // outros termos em aberto da mesma pessoa (ex.: devolução + entrega de uma troca): liberar e assinar valem para todos
+  const siblings = open ? related.filter((t) => t.id !== term.id && t.portalUserId === term.portalUserId && (t.status === 'DRAFT' || t.status === 'PENDING')) : [];
+  const draftSiblings = siblings.filter((t) => t.status === 'DRAFT').length;
+  const [together, setTogether] = useState(true);
+  const all = together && siblings.length > 0;
   const legacy = legacyOf(term);
   const editable = open || (!!legacy && admin && term.status === 'SIGNED'); // o admin corrige dados de termos antigos importados
   const [statuses, setStatuses] = useState<Array<ItemStatus | null>>([]);
@@ -48,17 +55,24 @@ export function TermDrawer({ term, admin, related = [], onClose, onChanged, onSi
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const run = async (fn: () => Promise<Term>) => {
+  const run = async (fn: () => Promise<Term | { term: Term; others?: Term[] }>) => {
     setBusy(true); setError('');
-    try { onChanged(await fn()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try {
+      const res = await fn();
+      if ('term' in res) { (res.others ?? []).forEach(onChanged); onChanged(res.term); } else onChanged(res);
+    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
 
+  /** `release`: libera este termo; com "tudo junto" ligado, libera também os outros rascunhos da pessoa. */
   const save = (release = false) => run(async () => {
     const res = await api(`/api/terms/${term.id}`, {
       method: 'PATCH',
-      body: JSON.stringify({ employee, items, eventDate: date, note, ...(term.kind === 'RETURN' ? { condition: cond } : {}), ...(release ? { release: true } : {}) }),
+      body: JSON.stringify({
+        employee, items, eventDate: date, note, ...(term.kind === 'RETURN' ? { condition: cond } : {}),
+        ...(release && term.status === 'DRAFT' ? { release: true } : {}), ...(release && all && draftSiblings ? { releaseAll: true } : {}),
+      }),
     });
-    return res.term;
+    return { term: res.term as Term, others: res.others as Term[] | undefined };
   });
 
   const cancel = () => {
@@ -90,6 +104,24 @@ export function TermDrawer({ term, admin, related = [], onClose, onChanged, onSi
         </header>
 
         <div className="flex-1 space-y-6 overflow-y-auto p-5">
+          {siblings.length > 0 && (
+            <div role="note" className="rounded-xl border border-[var(--acc)]/30 bg-[var(--acc)]/5 p-3 text-xs text-slate-300">
+              <p className="mb-1 font-semibold text-[var(--acc)]">{term.employee.name.split(' ')[0]} tem mais {siblings.length} termo{siblings.length > 1 ? 's' : ''} em aberto</p>
+              <ul className="space-y-0.5">
+                {siblings.map((t) => (
+                  <li key={t.id}>
+                    <button type="button" onClick={() => onOpen?.(t.id)} className="text-left hover:underline">
+                      <b className="text-slate-100">{KIND_LABEL[t.kind]}</b> · {t.items.map((i) => `${i.equipamento} ${i.modelo}`.trim()).join(' · ')} <span className="text-slate-500">({STATUS[t.status].label.toLowerCase()})</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              <label className="mt-2 flex items-center gap-2 text-slate-200">
+                <input type="checkbox" checked={together} onChange={(e) => setTogether(e.target.checked)} className="accent-[var(--acc)]" />
+                Liberar e assinar tudo junto, com uma assinatura só
+              </label>
+            </div>
+          )}
           {legacy && !!legacy.review.length && (
             <div role="note" className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-200">
               <p className="mb-1 flex items-center gap-1.5 font-semibold"><AlertTriangle className="h-3.5 w-3.5" /> Conferir com o documento original</p>
@@ -205,8 +237,12 @@ export function TermDrawer({ term, admin, related = [], onClose, onChanged, onSi
         {open && (
           <footer className="flex flex-wrap gap-2 border-t border-[#243049] p-4">
             <button type="button" disabled={busy} onClick={() => save(false)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#243049] px-3 py-2 text-sm text-slate-200 hover:bg-white/5 disabled:opacity-50"><Save className="h-4 w-4" /> Salvar</button>
-            {term.status === 'DRAFT' && <button type="button" disabled={busy} onClick={() => save(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 px-3 py-2 text-sm text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"><Send className="h-4 w-4" /> Liberar para o funcionário assinar</button>}
-            <button type="button" disabled={busy} onClick={() => onSign(term)} className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--acc)] px-3 py-2 text-sm font-semibold text-slate-950 hover:brightness-110 disabled:opacity-50"><PenLine className="h-4 w-4" /> Coletar assinatura aqui</button>
+            {(term.status === 'DRAFT' || (all && draftSiblings > 0)) && (
+              <button type="button" disabled={busy} onClick={() => save(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 px-3 py-2 text-sm text-amber-300 hover:bg-amber-500/10 disabled:opacity-50"><Send className="h-4 w-4" />
+                {all && draftSiblings + Number(term.status === 'DRAFT') > 1 ? `Liberar os ${draftSiblings + Number(term.status === 'DRAFT')} termos para o funcionário assinar` : term.status === 'DRAFT' ? 'Liberar para o funcionário assinar' : 'Liberar o outro rascunho também'}
+              </button>
+            )}
+            <button type="button" disabled={busy} onClick={() => onSign(term, all)} className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--acc)] px-3 py-2 text-sm font-semibold text-slate-950 hover:brightness-110 disabled:opacity-50"><PenLine className="h-4 w-4" /> {all ? `Coletar assinatura dos ${siblings.length + 1} termos` : 'Coletar assinatura aqui'}</button>
             {admin && <button type="button" disabled={busy} onClick={cancel} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/40 px-3 py-2 text-sm text-rose-300 hover:bg-rose-500/10 disabled:opacity-50"><Ban className="h-4 w-4" /> Cancelar termo</button>}
           </footer>
         )}

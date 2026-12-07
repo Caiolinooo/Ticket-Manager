@@ -109,6 +109,37 @@ async function log(id: string, by: string, text: string, extra: Prisma.Responsib
   await prisma.responsibilityTerm.update({ where: { id }, data: { ...extra, events: json([...eventsOf(t), { at: new Date().toISOString(), by, text }]) } });
 }
 
+/* ───────────── um termo aberto por pessoa ───────────── */
+
+const OPEN = ['DRAFT', 'PENDING'];
+const itemLabel = (i: TermItem) => `${i.equipamento} ${[i.marca, i.modelo].filter(Boolean).join(' ')}${i.serie ? ` · ${i.serie}` : ''}`.trim();
+const joinNotes = (a: string | null, b?: string) => (!b || a?.includes(b) ? a : [a, b].filter(Boolean).join(' '));
+
+/** Todas as contas da mesma pessoa no Portal (principal + duplicadas); nomes digitados à mão ficam como estão. */
+async function accountsOf(portalUserId: string): Promise<string[]> {
+  const people = await listPeople();
+  const main = canonicalId(portalUserId, people);
+  return [...new Set([portalUserId, main, ...people.filter((p) => p.aliasOf === main).map((p) => p.id)])];
+}
+
+/** Termos ainda não assinados da pessoa (rascunhos e liberados), o rascunho primeiro. */
+async function openTermsOf(portalUserId: string) {
+  return prisma.responsibilityTerm.findMany({
+    where: { portalUserId: { in: await accountsOf(portalUserId) }, status: { in: OPEN } },
+    orderBy: [{ status: 'asc' }, { createdAt: 'asc' }],
+  });
+}
+
+/** Junta equipamentos num termo que ainda está aberto, em vez de abrir outro. */
+async function mergeInto(term: Pick<ResponsibilityTerm, 'id' | 'items' | 'note'>, add: TermItem[], input: Pick<CreateInput, 'note' | 'actor'>) {
+  if (add.length) {
+    await log(term.id, input.actor.name, `Incluído neste termo (um termo aberto por pessoa): ${add.map(itemLabel).join('; ')}`, {
+      items: json([...itemsOf(term), ...add]), note: joinNotes(term.note, input.note),
+    });
+  }
+  return toView(await getTermRow(term.id));
+}
+
 /* ───────────── criação ───────────── */
 
 export interface CreateInput {
@@ -145,6 +176,13 @@ export async function createTerm(input: CreateInput) {
   const rows = await prisma.inventoryItem.findMany({ where: { id: { in: input.itemIds } } });
   if (!rows.length) throw new Error('Equipamentos não encontrados no estoque');
 
+  // a pessoa já tem entrega em aberto: os equipamentos entram nela (um termo só, uma assinatura só)
+  const current = (await openTermsOf(portalUserId)).find((t) => t.kind === 'DELIVERY');
+  if (current) {
+    const have = new Set(itemsOf(current).map((i) => i.itemId));
+    return mergeInto(current, rows.filter((r) => !have.has(r.id)).map(equipFromItem), input);
+  }
+
   const term = await prisma.responsibilityTerm.create({
     data: {
       kind: 'DELIVERY', status: 'DRAFT', source: input.source, parentId: null, portalUserId,
@@ -172,6 +210,10 @@ async function createReturn(input: CreateInput) {
   const fresh = picked.filter((i) => !gone.has(i.itemId ? `id:${i.itemId}` : `s:${norm(i.serie)}:${norm(i.equipamento)}`));
   if (!fresh.length) throw new Error('Esses equipamentos já constam em outro termo de devolução');
 
+  // já existe devolução em aberto para esta entrega: os equipamentos entram nela
+  const current = earlier.filter((r) => OPEN.includes(r.status)).sort((a, b) => a.status.localeCompare(b.status))[0];
+  if (current) return mergeInto(current, fresh, input);
+
   // termo antigo: usa os dados que estavam no papel; termo novo: dados atuais do Portal
   const person = parent.source === 'LEGACY' ? null : await getPerson(parent.portalUserId);
   const employee = person ? snapshotEmployee(person) : (parent.employee as unknown as EmployeeSnap);
@@ -193,12 +235,6 @@ async function createReturn(input: CreateInput) {
 
 const open = (t: ResponsibilityTerm) => t.status === 'DRAFT' || t.status === 'PENDING';
 
-async function addItemTo(term: ResponsibilityTerm, itemId: string, by: string) {
-  const row = await prisma.inventoryItem.findUnique({ where: { id: itemId } });
-  if (!row || itemsOf(term).some((i) => i.itemId === itemId)) return;
-  await log(term.id, by, `Equipamento incluído: ${equipFromItem(row).equipamento} ${row.assetName || row.serial}`, { items: json([...itemsOf(term), equipFromItem(row)]) });
-}
-
 async function onRelease(itemId: string, person: Person, by: string) {
   const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, status: { not: 'CANCELED' } }, orderBy: { eventDate: 'desc' } });
   // ainda não assinado: tira o item do rascunho de entrega
@@ -207,22 +243,18 @@ async function onRelease(itemId: string, person: Person, by: string) {
     if (left.length) await log(t.id, by, 'Equipamento removido: deixou de estar com o funcionário', { items: json(left) });
     else await log(t.id, by, 'Cancelado: nenhum equipamento restante', { items: json(left), status: 'CANCELED' });
   }
-  // já assinado e ainda não devolvido: cria/atualiza o rascunho de devolução
+  // já assinado e ainda não devolvido: cria o rascunho de devolução (ou entra no que já está aberto)
   const delivery = terms.find((x) => x.kind === 'DELIVERY' && x.status === 'SIGNED' && itemsOf(x).some((i) => i.itemId === itemId)
     && !terms.some((r) => r.kind === 'RETURN' && r.parentId === x.id && itemsOf(r).some((i) => i.itemId === itemId)));
   if (!delivery) return;
-  const draft = terms.find((x) => x.kind === 'RETURN' && x.parentId === delivery.id && open(x) && x.status === 'DRAFT');
-  if (draft) await addItemTo(draft, itemId, by);
-  else await createTerm({ kind: 'RETURN', personId: person.id, itemIds: [itemId], parentId: delivery.id, source: 'AUTO', actor: { name: by } });
+  await createTerm({ kind: 'RETURN', personId: person.id, itemIds: [itemId], parentId: delivery.id, source: 'AUTO', actor: { name: by } });
 }
 
 async function onAssign(itemId: string, person: Person, by: string) {
   const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, kind: 'DELIVERY', status: { not: 'CANCELED' } }, orderBy: { createdAt: 'desc' } });
   const returned = async (d: ResponsibilityTerm) => (await prisma.responsibilityTerm.findMany({ where: { parentId: d.id, status: { not: 'CANCELED' } }, omit: NO_PNG })).some((r) => itemsOf(r).some((i) => i.itemId === itemId));
   for (const d of terms) if (itemsOf(d).some((i) => i.itemId === itemId) && !(d.status === 'SIGNED' && (await returned(d)))) return; // já coberto
-  const draft = terms.find((x) => x.status === 'DRAFT' && x.source === 'AUTO');
-  if (draft) await addItemTo(draft, itemId, by);
-  else await createTerm({ kind: 'DELIVERY', personId: person.id, itemIds: [itemId], source: 'AUTO', actor: { name: by } });
+  await createTerm({ kind: 'DELIVERY', personId: person.id, itemIds: [itemId], source: 'AUTO', actor: { name: by } }); // entra na entrega em aberto, se houver
 }
 
 /** Chamado quando o campo "Usuário" de um equipamento muda. Nunca lança: falha aqui não pode travar a planilha. */
@@ -280,6 +312,14 @@ export async function patchTerm(id: string, patch: PatchInput, actor: SessionUse
   return toView(await getTermRow(id));
 }
 
+/** Libera de uma vez os outros rascunhos da mesma pessoa (ex.: a devolução e a entrega de uma troca). */
+export async function releaseSiblings(id: string, actor: SessionUser): Promise<TermView[]> {
+  const t = await getTermRow(id);
+  const drafts = (await openTermsOf(t.portalUserId)).filter((x) => x.id !== id && x.status === 'DRAFT');
+  for (const d of drafts) await log(d.id, actor.name, 'Liberado para assinatura do funcionário (junto com os outros termos em aberto)', { status: 'PENDING' });
+  return Promise.all(drafts.map(async (d) => toView(await getTermRow(d.id))));
+}
+
 export async function cancelTerm(id: string, actor: SessionUser, note?: string) {
   if (!isAdminRole(actor.role)) throw new Error('Somente o administrador cancela termos');
   const t = await getTermRow(id);
@@ -305,7 +345,8 @@ function contentHash(t: Pick<ResponsibilityTerm, 'id' | 'kind' | 'employee' | 'i
 
 export interface SignInput { mode: 'draw' | 'portal'; png?: Buffer; ip?: string; userAgent?: string; /** o funcionário pediu para guardar a assinatura desenhada no Portal */ saveToPortal?: boolean }
 
-export async function signTerm(id: string, input: SignInput, signer: SessionUser) {
+/** `archive: false` quando quem chama cuida da cópia para a rede (assinatura de vários termos de uma vez). */
+export async function signTerm(id: string, input: SignInput, signer: SessionUser, archive = true) {
   const t = await getTermRow(id);
   const owner = await isOwner(signer, t);
   const operator = isOperatorRole(signer.role);
@@ -336,8 +377,32 @@ export async function signTerm(id: string, input: SignInput, signer: SessionUser
     const saved = await savePortalSignature(canonicalId(t.portalUserId, await listPeople()), png).catch(() => false);
     await log(id, signer.name, saved ? 'Assinatura desenhada salva como assinatura do funcionário no Portal (a pedido dele)' : 'Assinatura não foi salva no Portal (já existe uma cadastrada ou o Portal não respondeu)');
   }
-  void archiveToSmb(id); // cópia em PDF na pasta de rede; não bloqueia nem derruba a assinatura
+  if (archive) void archiveToSmb(id); // cópia em PDF na pasta de rede; não bloqueia nem derruba a assinatura
   return toView(await getTermRow(id));
+}
+
+/**
+ * Uma assinatura para vários termos em aberto da mesma pessoa (ex.: devolução do aparelho antigo + entrega do novo).
+ * Cada termo continua com registro, código de verificação e PDF próprios. Devoluções são assinadas antes das entregas.
+ */
+export async function signTogether(ids: string[], input: SignInput, signer: SessionUser): Promise<TermView[]> {
+  const list = [...new Set(ids)];
+  if (list.length > 20) throw new Error('Termos demais para assinar de uma vez');
+  const rows = await Promise.all(list.map(getTermRow));
+  const people = await listPeople();
+  if (new Set(rows.map((r) => canonicalId(r.portalUserId, people))).size > 1) throw new Error('Só dá para assinar juntos os termos da mesma pessoa');
+  const operator = isOperatorRole(signer.role);
+  for (const r of rows) {
+    if (r.status === 'SIGNED' || r.status === 'CANCELED') throw new Error('Um dos termos já foi assinado ou cancelado. Atualize a página.');
+    if (r.status === 'DRAFT' && !operator) throw new Error('Um dos termos ainda não foi liberado para assinatura');
+  }
+  const out: TermView[] = [];
+  for (const r of [...rows].sort((a, b) => Number(b.kind === 'RETURN') - Number(a.kind === 'RETURN'))) {
+    out.push(await signTerm(r.id, { ...input, saveToPortal: input.saveToPortal && !out.length }, signer, false));
+  }
+  // cópias para a rede uma de cada vez: duas devoluções da mesma pessoa têm o mesmo nome de arquivo e não podem se atropelar
+  void (async () => { for (const t of out) await archiveToSmb(t.id); })();
+  return out;
 }
 
 /* ───────────── documentos ───────────── */

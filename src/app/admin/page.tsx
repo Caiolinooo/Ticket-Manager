@@ -209,6 +209,7 @@ export default function AdminDashboard() {
   const [geminiApiKey, setGeminiApiKey] = useState('');
   const [customAiUrl, setCustomAiUrl] = useState('');
   const [customAiKey, setCustomAiKey] = useState('');
+  const [customAiModel, setCustomAiModel] = useState('');
   const [monitoredAccounts, setMonitoredAccounts] = useState('user@example.com');
   const [syncSinceDate, setSyncSinceDate] = useState('');
   const [syncIntervalMinutes, setSyncIntervalMinutes] = useState('30');
@@ -256,6 +257,7 @@ export default function AdminDashboard() {
         setGeminiApiKey(data.settings.gemini_api_key);
         setCustomAiUrl(data.settings.custom_ai_url);
         setCustomAiKey(data.settings.custom_ai_key);
+        setCustomAiModel(data.settings.custom_ai_model || '');
         setMonitoredAccounts(data.settings.monitored_accounts || 'user@example.com');
         setSyncSinceDate(data.settings.sync_since_date || '');
         setSyncIntervalMinutes(data.settings.sync_interval_minutes || '30');
@@ -280,6 +282,7 @@ export default function AdminDashboard() {
           gemini_api_key: geminiApiKey,
           custom_ai_url: customAiUrl,
           custom_ai_key: customAiKey,
+          custom_ai_model: customAiModel,
           monitored_accounts: monitoredAccounts,
           sync_since_date: syncSinceDate,
           sync_interval_minutes: syncIntervalMinutes,
@@ -1641,6 +1644,19 @@ export default function AdminDashboard() {
                           className="block w-full px-4 py-2.5 bg-slate-950 border border-white/5 rounded-xl text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
                           placeholder="Bearer token, se necessário"
                         />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">Modelo (Opcional)</label>
+                        <input
+                          type="text"
+                          value={customAiModel}
+                          onChange={(e) => setCustomAiModel(e.target.value)}
+                          className="block w-full px-4 py-2.5 bg-slate-950 border border-white/5 rounded-xl text-white focus:outline-none focus:ring-1 focus:ring-indigo-500 text-xs"
+                          placeholder="gpt-4o-mini"
+                        />
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          Nome do modelo no servidor informado acima. Vazio usa gpt-4o-mini.
+                        </p>
                       </div>
                     </div>
                   )}

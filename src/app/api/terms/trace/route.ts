@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { fail, requireOperator } from '@/lib/inventory/http';
-import { activeWithoutTerm, createSwapDrafts, draftReturnsForDismissed } from '@/lib/terms/procedure';
+import { activeWithoutTerm, createSwapDrafts, createSwapDraftsForAll, draftReturnsForDismissed } from '@/lib/terms/procedure';
 import { coverageGaps, offboarding, searchTrace, termStatuses } from '@/lib/terms/trace';
 
 export const dynamic = 'force-dynamic';
@@ -26,12 +26,17 @@ export async function GET(request: Request) {
   }
 }
 
-/** POST ?draftDismissed=1 — cria agora os rascunhos de devolução de quem foi desligado (também roda de hora em hora). */
+/**
+ * POST ?draftDismissed=1 — cria agora os rascunhos de devolução de quem foi desligado (também roda de hora em hora).
+ * POST ?swap=1   — rascunhos de troca/entrega de uma pessoa da lista "Em uso sem termo".
+ * POST ?swap=all — o mesmo, para todas as pessoas da lista de uma vez.
+ */
 export async function POST(request: Request) {
   const auth = await requireOperator();
   if (auth instanceof NextResponse) return auth;
   try {
     const q = new URL(request.url).searchParams;
+    if (q.get('swap') === 'all') return NextResponse.json({ success: true, ...(await createSwapDraftsForAll({ id: auth.user.id, name: auth.user.name })) });
     if (q.get('swap')) {
       const b = await request.json();
       if (typeof b.personId !== 'string' || !Array.isArray(b.invItemIds)) throw new Error('Informe o funcionário e os equipamentos');

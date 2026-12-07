@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.8.2  
+**Versão:** 1.8.4  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -165,6 +165,7 @@ Aba **Termos** do painel Admin (e bloco "Termos de responsabilidade" no Portal d
 - **Desligados**: o Portal marca quem foi desligado (situação do RH + data); a aba *Termos* mostra o selo, filtra e lista em *Rastrear → Desligados com equipamento* o que ainda consta com essas pessoas. Visão *Por funcionário* mostra o histórico em ordem cronológica.
 - **Procedimento**: o sistema segue o PR-TI-01 (termo na admissão), o AN-TI-002 (devolução na rescisão) e o FR-GQ-SGQ-033 (arquivo cronológico, guarda de 5 anos). Desligado com equipamento gera rascunho de devolução de hora em hora; *Como funciona* explica cada etapa.
 - **Trocas sem termo**: em *Rastrear → Em uso sem termo*, cada pessoa com aparelho diferente do que o termo lista ganha a sugestão *Criar termo de troca* (rascunhos de devolução do antigo + entrega do atual).
+- **Termos unificados**: cada pessoa tem **uma entrega em aberto**; o que for entregue enquanto ela não assina entra nesse termo. Numa troca, a devolução do antigo e a entrega do novo são liberadas juntas e assinadas com **uma assinatura só** (cada termo mantém registro, código de verificação e arquivo próprios). Item entregue depois de tudo assinado gera termo próprio. *Criar rascunhos de todos* prepara de uma vez os termos de quem está em *Em uso sem termo*.
 - **Rastreio**: *Rastrear* busca por pessoa ou equipamento (série, asset, IMEI, modelo) e mostra a linha do tempo dos termos cruzada com o estoque de hoje; a aba *Em uso sem termo* lista o que está com alguém sem termo vigente.
 - Requisitos: migration `prisma/migrations/20261202_terms/migration.sql`, `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` (só no servidor) para usar a assinatura cadastrada no Portal.
 
@@ -213,7 +214,7 @@ Chaves relevantes gerenciadas pela UI Admin / API `/api/settings`:
 | `exchange_enabled` | `true` / `false` |
 | `gemini_api_key` | Chave Gemini (alternativa ao `.env`) |
 | `ai_provider` | Preferência legada; **não impede** Gemini se houver key |
-| `custom_ai_url` / `custom_ai_key` | Fallback OpenAI-compatible |
+| `custom_ai_url` / `custom_ai_key` / `custom_ai_model` | Fallback OpenAI-compatible (endpoint completo `/v1/chat/completions`, token e nome do modelo; modelo vazio = `gpt-4o-mini`) |
 | `sync_interval_minutes` | Reservado (sync atual é on-demand) |
 
 Exemplo de configuração (placeholders — configure os UPNs reais no Admin / SystemConfig):
@@ -351,7 +352,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.8.2**)
-- Tags Git: `v1.8.2`, …
+- Semântico em `package.json` (atual: **1.8.4**)
+- Tags Git: `v1.8.4`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

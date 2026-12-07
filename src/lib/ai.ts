@@ -19,6 +19,9 @@ export interface AnalyzeContext {
 
 type ResolvedProvider = 'GEMINI' | 'CUSTOM' | 'MOCK';
 
+/** Modelo enviado à IA personalizada quando o campo "Modelo" fica vazio. */
+const DEFAULT_CUSTOM_AI_MODEL = 'gpt-4o-mini';
+
 /**
  * Helper to dynamically load AI settings from the database (or environment variables as fallback)
  */
@@ -35,6 +38,7 @@ async function getAiConfig() {
       gemini_api_key: (configMap['gemini_api_key'] || process.env.GEMINI_API_KEY || '').trim(),
       custom_ai_url: (configMap['custom_ai_url'] || '').trim(),
       custom_ai_key: (configMap['custom_ai_key'] || '').trim(),
+      custom_ai_model: (configMap['custom_ai_model'] || '').trim() || DEFAULT_CUSTOM_AI_MODEL,
     };
   } catch (err) {
     console.error('Failed to read system configs from DB, using env fallback:', err);
@@ -43,6 +47,7 @@ async function getAiConfig() {
       gemini_api_key: (process.env.GEMINI_API_KEY || '').trim(),
       custom_ai_url: '',
       custom_ai_key: '',
+      custom_ai_model: DEFAULT_CUSTOM_AI_MODEL,
     };
   }
 }
@@ -63,11 +68,11 @@ function resolveProviderOrder(config: Awaited<ReturnType<typeof getAiConfig>>): 
 
 /**
  * Standard OpenAI format calling helper for custom APIs.
- * Fail-fast: short timeout + reject HTML/non-JSON immediately.
+ * Rejects HTML/non-JSON immediately; the timeout leaves room for a cloud model to write a full audit report.
  */
-async function callCustomAi(url: string, apiKey: string, prompt: string): Promise<string> {
+async function callCustomAi(url: string, apiKey: string, prompt: string, model: string): Promise<string> {
   const controller = new AbortController();
-  const timeoutMs = 8000;
+  const timeoutMs = 30000;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
@@ -79,7 +84,7 @@ async function callCustomAi(url: string, apiKey: string, prompt: string): Promis
         ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
+        model,
         messages: [{ role: 'user', content: prompt }],
         temperature: 0.1,
       }),
@@ -348,8 +353,8 @@ export async function analyzeIncomingMessage(
 
     if (provider === 'CUSTOM') {
       try {
-        console.log(`[AI] Calling Custom AI (fallback) at URL: ${config.custom_ai_url}`);
-        const resultText = await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt);
+        console.log(`[AI] Calling Custom AI (fallback) at URL: ${config.custom_ai_url} model=${config.custom_ai_model}`);
+        const resultText = await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt, config.custom_ai_model);
         return parseAnalysisJson(resultText, text, 'Custom AI');
       } catch (err) {
         console.error('[AI] Custom AI failed fast, trying next provider:', err);
@@ -477,8 +482,8 @@ export async function suggestDirectFix(title: string, description: string, categ
 
     if (provider === 'CUSTOM') {
       try {
-        console.log(`[AI/fix] Calling Custom AI (fallback) at URL: ${config.custom_ai_url}`);
-        return await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt);
+        console.log(`[AI/fix] Calling Custom AI (fallback) at URL: ${config.custom_ai_url} model=${config.custom_ai_model}`);
+        return await callCustomAi(config.custom_ai_url, config.custom_ai_key, prompt, config.custom_ai_model);
       } catch (err) {
         console.error('[AI/fix] Custom AI failed fast, trying next provider:', err);
         continue;

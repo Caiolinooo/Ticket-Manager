@@ -5,6 +5,29 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.8.4] - 2026-12-07
+
+### Added
+- **Termos unificados por pessoa**: cada pessoa tem **uma única entrega em aberto** (rascunho ou aguardando assinatura). *Novo termo*, termo de troca e atribuição pela planilha passam a incluir o equipamento nesse termo em vez de abrir outro; a tela avisa e o botão vira **Incluir no termo em aberto**. Devoluções da mesma entrega de origem também ficam em um termo só.
+- **Liberar tudo junto**: a gaveta do termo mostra os outros termos em aberto da pessoa e libera todos de uma vez (**Liberar os N termos para o funcionário assinar**).
+- **Uma assinatura para tudo**: a tela de assinatura (TI e funcionário) traz todos os termos em aberto da pessoa já marcados e assina devolução + entrega de uma vez. Cada termo mantém seu registro, código de verificação e arquivo. Para assinar só um, basta desmarcar os outros.
+- **Criar rascunhos de todos** em *Rastrear → Em uso sem termo*: gera de uma vez os rascunhos de troca/entrega de todas as pessoas da lista. Nada é liberado para assinatura sem a TI conferir; repetir não duplica.
+
+### Changed
+- Item entregue depois que a pessoa já assinou tudo continua gerando um termo próprio; termos já assinados não são alterados.
+- Ao assinar vários termos de uma vez, as cópias para a pasta de rede são feitas uma por vez.
+- `package.json` → **1.8.4**.
+
+## [1.8.3] - 2026-12-04
+
+### Added
+- **Modelo da IA personalizada configurável**: campo **Modelo (Opcional)** em *Admin → Configurações de IA* (chave `custom_ai_model`). Antes o sistema enviava sempre `gpt-4o-mini`, o que impedia usar como reserva um servidor que não tem esse modelo. Vazio continua usando `gpt-4o-mini`.
+
+### Changed
+- Tempo máximo de resposta da IA personalizada passou de 8 s para 30 s, para caber um relatório de auditoria completo escrito por um modelo de nuvem.
+- O log da IA personalizada passa a mostrar o modelo usado.
+- `package.json` → **1.8.3**.
+
 ## [1.8.2] - 2026-12-02
 
 ### Added

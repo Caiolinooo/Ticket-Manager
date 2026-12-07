@@ -23,6 +23,7 @@ export function MyTerms() {
   return (
     <section aria-label="Meus termos de responsabilidade" className="mb-6 rounded-2xl border border-[#243049] bg-[#131b2e] p-4" style={{ '--acc': '#22d3ee' } as React.CSSProperties}>
       <h2 className="mb-3 flex items-center gap-2 text-base font-semibold text-slate-100"><FileSignature className="h-5 w-5 text-[var(--acc)]" /> Termos de responsabilidade</h2>
+      {pending.length > 1 && <p className="mb-2 text-xs text-slate-400">Você tem {pending.length} termos aguardando. Ao clicar em <b className="text-slate-200">Assinar</b>, todos vêm marcados e são assinados de uma vez.</p>}
       {!!pending.length && (
         <ul className="space-y-2">
           {pending.map((t) => (
@@ -49,7 +50,7 @@ export function MyTerms() {
           ))}
         </ul>
       )}
-      {signing && <SignDialog term={signing} owner portalSignature={portalSignature} onClose={() => setSigning(null)} onSigned={() => { setSigning(null); void load(); }} />}
+      {signing && <SignDialog term={signing} others={pending.filter((t) => t.id !== signing.id)} owner portalSignature={portalSignature} onClose={() => setSigning(null)} onSigned={() => { setSigning(null); void load(); }} />}
     </section>
   );
 }

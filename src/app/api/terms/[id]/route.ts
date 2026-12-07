@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { fail, requireOperator } from '@/lib/inventory/http';
 import { requireUser } from '@/lib/terms/http';
-import { getTermRow, isOwner, patchTerm, toView, type PatchInput } from '@/lib/terms/service';
+import { getTermRow, isOwner, patchTerm, releaseSiblings, toView, type PatchInput } from '@/lib/terms/service';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,7 +23,11 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (auth instanceof NextResponse) return auth;
   try {
     const { id } = await params;
-    return NextResponse.json({ success: true, term: await patchTerm(id, (await request.json()) as PatchInput, auth.user) });
+    const body = (await request.json()) as PatchInput & { releaseAll?: boolean };
+    const term = await patchTerm(id, body, auth.user);
+    // `releaseAll`: libera junto os outros rascunhos da mesma pessoa (ex.: devolução + entrega de uma troca)
+    const others = body.releaseAll ? await releaseSiblings(id, auth.user) : [];
+    return NextResponse.json({ success: true, term, others });
   } catch (e) {
     return fail(e, 400);
   }

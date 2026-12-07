@@ -49,7 +49,7 @@ function GapPerson({ list, onOpenTerm, onDrafts }: { list: Gap[]; onOpenTerm: (i
             <p><b className="text-slate-200">Devolução</b> de {swaps.map((g) => `${g.replaces!.label} (termo de ${fmtDate(g.replaces!.termDate)})`).join('; ')}</p>
           )}
           <p><b className="text-slate-200">Entrega</b> de {todo.map((g) => g.label).join('; ')}</p>
-          <p className="mt-1 text-[11px] text-slate-500">Cria os rascunhos; a TI confere as condições e libera para o funcionário assinar.</p>
+          <p className="mt-1 text-[11px] text-slate-500">Cria os rascunhos; a TI confere as condições, libera tudo junto e o funcionário assina uma vez só.</p>
           <button type="button" disabled={busy} onClick={create} className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[var(--acc)] px-3 py-1.5 text-xs font-semibold text-slate-950 hover:brightness-110 disabled:opacity-50">
             {busy ? 'Criando…' : swaps.length ? 'Criar termo de troca' : 'Criar termo de entrega'}
           </button>
@@ -82,7 +82,9 @@ function Line({ t, who, onOpen }: { t: TTerm; who: boolean; onOpen: (id: string)
   );
 }
 
-export function TraceDialog({ onClose, onOpenTerm, onReturn, onDrafts }: { onClose: () => void; onOpenTerm: (id: string) => void; onReturn: (termId: string) => void; onDrafts: (deliveryId: string) => void }) {
+export function TraceDialog({ onClose, onOpenTerm, onReturn, onDrafts, onBulk }: { onClose: () => void; onOpenTerm: (id: string) => void; onReturn: (termId: string) => void; onDrafts: (deliveryId: string) => void; onBulk?: () => void }) {
+  const [bulk, setBulk] = useState('');
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [tab, setTab] = useState<'search' | 'gaps' | 'off' | 'active'>('search');
   const [off, setOff] = useState<OffRow[] | null>(null);
   const [active, setActive] = useState<ActivePerson[] | null>(null);
@@ -131,6 +133,16 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn, onDrafts }: { onClo
   };
   const searched = q.trim().length >= 2;
   const byPerson = (gaps ?? []).reduce<Record<string, Gap[]>>((m, g) => { (m[g.personId] ??= []).push(g); return m; }, {});
+  const toDraft = Object.values(byPerson).filter((list) => list.some((g) => !g.pendingTermId)).length;
+  const draftAll = async () => {
+    if (!confirm(`Criar de uma vez os rascunhos de ${toDraft} pessoa(s)? Nada é liberado para assinatura antes de a TI conferir.`)) return;
+    setBulkBusy(true); setBulk('Criando os rascunhos…');
+    try {
+      const r = await api('/api/terms/trace?swap=all', { method: 'POST', body: '{}' });
+      setBulk(`Rascunhos criados para ${r.people} pessoa(s): ${r.deliveries} entrega(s) e ${r.returns} devolução(ões). Veja em Rascunhos.${r.errors.length ? ` Não deu para criar: ${r.errors.join(' · ')}` : ''}`);
+      setGaps(null); onBulk?.();
+    } catch (e) { setBulk((e as Error).message); } finally { setBulkBusy(false); }
+  };
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]" onClick={onClose}>
@@ -251,6 +263,10 @@ export function TraceDialog({ onClose, onOpenTerm, onReturn, onDrafts }: { onClo
                 : (
                   <>
                     <p className="mb-3 text-xs text-slate-400">Equipamentos que a planilha mostra com um funcionário <b>ativo</b>, sem termo de entrega assinado (novo ou antigo) que cubra o item. Quando o termo da pessoa lista outro aparelho do mesmo tipo que não está mais com ela, é uma troca feita sem termo novo: use <b>Criar termo de troca</b> (devolução do antigo + entrega do atual). Quem já saiu está em <b>Desligados com equipamento</b>.</p>
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                      {toDraft > 0 && <button type="button" disabled={bulkBusy} onClick={draftAll} className="rounded-lg border border-[var(--acc)]/50 px-3 py-1.5 text-xs text-[var(--acc)] hover:bg-[var(--acc)]/10 disabled:opacity-50">Criar rascunhos de todos ({toDraft} pessoa{toDraft > 1 ? 's' : ''})</button>}
+                      {bulk && <span role="status" className="text-xs text-slate-400">{bulk}</span>}
+                    </div>
                     <ul className="space-y-3">
                       {Object.entries(byPerson).map(([id, list]) => <GapPerson key={id} list={list} onOpenTerm={onOpenTerm} onDrafts={onDrafts} />)}
                     </ul>

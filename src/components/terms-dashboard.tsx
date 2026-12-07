@@ -24,7 +24,7 @@ export function TermsDashboard() {
   const [kind, setKind] = useState<'ALL' | Term['kind']>('ALL');
   const [search, setSearch] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
-  const [signing, setSigning] = useState<Term | null>(null);
+  const [signing, setSigning] = useState<{ term: Term; others: Term[] } | null>(null);
   const [creating, setCreating] = useState(false);
   const [returning, setReturning] = useState<Term | null>(null);
   const [tracing, setTracing] = useState(false);
@@ -61,6 +61,8 @@ export function TermsDashboard() {
   }, [terms, filter, kind, origin, who, search]);
 
   const open = terms.find((t) => t.id === openId);
+  /** Outros termos ainda não assinados da mesma pessoa: são liberados e assinados juntos. */
+  const openOf = (t: Term) => terms.filter((x) => x.id !== t.id && x.portalUserId === t.portalUserId && (x.status === 'DRAFT' || x.status === 'PENDING'));
   const replace = (t: Term) => setTerms((list) => (list.some((x) => x.id === t.id) ? list.map((x) => (x.id === t.id ? t : x)) : [t, ...list]));
 
   if (loading) return <div className="p-10 text-center text-slate-400">Carregando termos…</div>;
@@ -152,10 +154,10 @@ export function TermsDashboard() {
         </ul>
       )}
 
-      {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} related={terms} onClose={() => setOpenId(null)} onChanged={replace} onSign={setSigning} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
-      {signing && <SignDialog term={signing} owner={false} portalSignature={false} onClose={() => setSigning(null)} onSigned={(t) => { replace(t); setSigning(null); void load(); }} />}
+      {open && <TermDrawer key={`${open.id}:${open.events.length}:${open.status}`} term={open} admin={admin} related={terms} onClose={() => setOpenId(null)} onChanged={replace} onOpen={setOpenId} onSign={(t, together) => setSigning({ term: t, others: together ? openOf(t) : [] })} onReturn={(t) => { setOpenId(null); setReturning(t); }} />}
+      {signing && <SignDialog term={signing.term} others={signing.others} owner={false} portalSignature={false} onClose={() => setSigning(null)} onSigned={(_t, all) => { all.forEach(replace); setSigning(null); void load(); }} />}
       {(creating || returning) && <NewTermDialog terms={terms} preset={returning} onClose={() => { setCreating(false); setReturning(null); }} onCreated={(t) => { replace(t); setCreating(false); setReturning(null); setOpenId(t.id); }} />}
-      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} onReturn={(id) => { const t = terms.find((x) => x.id === id); if (t) { setTracing(false); setReturning(t); } }} onDrafts={(id) => { setTracing(false); void load().then(() => setOpenId(id)); }} />}
+      {tracing && <TraceDialog onClose={() => setTracing(false)} onOpenTerm={(id) => { setTracing(false); setOpenId(id); }} onReturn={(id) => { const t = terms.find((x) => x.id === id); if (t) { setTracing(false); setReturning(t); } }} onDrafts={(id) => { setTracing(false); void load().then(() => setOpenId(id)); }} onBulk={() => void load()} />}
       {helping && <ProcedureDialog onClose={() => setHelping(false)} />}
       {importing && <LegacyDialog onClose={() => setImporting(false)} onImported={() => void load()} />}
       {linking && <LinksDialog onClose={() => setLinking(false)} onChanged={() => void load()} />}

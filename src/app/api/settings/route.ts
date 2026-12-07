@@ -25,6 +25,7 @@ export async function GET() {
         gemini_api_key: configMap['gemini_api_key'] || '',
         custom_ai_url: configMap['custom_ai_url'] || '',
         custom_ai_key: configMap['custom_ai_key'] || '',
+        custom_ai_model: configMap['custom_ai_model'] || '',
         // Integration Config
         monitored_accounts: configMap['monitored_accounts'] || 'user@example.com',
         sync_since_date: configMap['sync_since_date'] || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10), // last 7 days default
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
 
     const body = await request.json();
     const {
-      ai_provider, gemini_api_key, custom_ai_url, custom_ai_key,
+      ai_provider, gemini_api_key, custom_ai_url, custom_ai_key, custom_ai_model,
       monitored_accounts, sync_since_date, sync_interval_minutes,
       exchange_enabled, teams_enabled
     } = body;
@@ -63,6 +64,11 @@ export async function POST(request: Request) {
       { key: 'exchange_enabled', value: String(exchange_enabled ?? 'true') },
       { key: 'teams_enabled', value: String(teams_enabled ?? 'true') },
     ];
+
+    // Uma tela aberta antes desta versão não envia o modelo: nesse caso o valor salvo é mantido.
+    if (typeof custom_ai_model === 'string') {
+      dataToSave.push({ key: 'custom_ai_model', value: custom_ai_model.trim() });
+    }
 
     for (const item of dataToSave) {
       await prisma.systemConfig.upsert({

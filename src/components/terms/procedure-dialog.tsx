@@ -12,7 +12,7 @@ const STEPS: Array<{ title: string; rule: string; system: string }> = [
   {
     title: '2. Troca, reparo ou novo equipamento',
     rule: 'O equipamento antigo volta com termo de devolução (condições registradas) e o novo sai com novo termo de entrega.',
-    system: 'Trocar o "Usuário" na planilha gera os dois rascunhos: devolução ligada à entrega original (inclusive termos antigos em papel) e a nova entrega. No mesmo dia, a devolução aparece antes da nova entrega no histórico.',
+    system: 'Trocar o "Usuário" na planilha gera os dois rascunhos: devolução ligada à entrega original (inclusive termos antigos em papel) e a nova entrega. Cada pessoa tem um só termo de entrega em aberto: equipamento novo entra nele, sem abrir outro. A devolução do antigo e a entrega do novo são liberadas juntas e assinadas com uma assinatura só. No histórico, a devolução aparece antes da nova entrega.',
   },
   {
     title: '3. Desligamento',

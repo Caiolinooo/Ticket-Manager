@@ -2,7 +2,7 @@ import { prisma } from '@/lib/db';
 import { canonicalId, resolveLabel } from './match';
 import { listPeople } from './portal';
 import { createTerm, loadLinks } from './service';
-import { coverageGaps, offboarding } from './trace';
+import { coverageGaps, offboarding, type Gap } from './trace';
 
 /**
  * Regras do procedimento interno de TI aplicadas pelo sistema:
@@ -59,27 +59,55 @@ export async function activeWithoutTerm(): Promise<ActiveWithoutTerm[]> {
     .sort((a, b) => b.sheetItems - a.sheetItems || a.name.localeCompare(b.name, 'pt-BR'));
 }
 
+type Actor = { id?: string; name: string };
+
 /**
  * Regulariza o que a planilha mostra com um funcionário ativo sem termo vigente. Para cada equipamento:
  * - se for troca (o termo da pessoa lista outro aparelho do mesmo tipo que não está mais com ela): rascunho de
  *   DEVOLUÇÃO do antigo, ligado ao termo de origem;
- * - e um único rascunho de ENTREGA com todos os equipamentos atuais.
+ * - e um único rascunho de ENTREGA com todos os equipamentos atuais (entra na entrega em aberto, se a pessoa já tiver).
  * A sugestão é recalculada aqui (não confia no que veio da tela); itens que já têm rascunho em aberto são pulados.
+ * Os rascunhos da pessoa são liberados e assinados juntos, com uma assinatura só.
  */
-export async function createSwapDrafts(personId: string, invItemIds: string[], actor: { id?: string; name: string }) {
+export async function createSwapDrafts(personId: string, invItemIds: string[], actor: Actor) {
   const gaps = (await coverageGaps()).filter((g) => g.personId === personId && invItemIds.includes(g.id) && !g.pendingTermId);
   if (!gaps.length) throw new Error('Nada a regularizar: os equipamentos já têm termo ou rascunho em aberto');
+  return swapDraftsFor(personId, gaps, actor);
+}
+
+/** Faz de uma vez o que `createSwapDrafts` faz por pessoa, para todo mundo da lista "Em uso sem termo". */
+export async function createSwapDraftsForAll(actor: Actor) {
+  const byPerson = new Map<string, Gap[]>();
+  for (const g of (await coverageGaps()).filter((x) => !x.pendingTermId)) byPerson.set(g.personId, [...(byPerson.get(g.personId) ?? []), g]);
+  const done = { people: 0, deliveries: 0, returns: 0, errors: [] as string[] };
+  for (const [personId, gaps] of byPerson) {
+    try {
+      const r = await swapDraftsFor(personId, gaps, actor);
+      done.people++; done.deliveries++; done.returns += r.returnIds.length;
+    } catch (e) {
+      done.errors.push(`${gaps[0].personName}: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+  return done;
+}
+
+async function swapDraftsFor(personId: string, gaps: Gap[], actor: Actor) {
   const swaps = gaps.filter((g) => g.replaces);
   const newText = gaps.map((g) => g.label).join('; ');
   const returns: string[] = [];
   const byParent = new Map<string, typeof swaps>();
   for (const g of swaps) byParent.set(g.replaces!.termId, [...(byParent.get(g.replaces!.termId) ?? []), g]);
   for (const [parentId, list] of byParent) {
-    const t = await createTerm({
-      kind: 'RETURN', parentId, parentItems: list.map((g) => g.replaces!.itemIndex), itemIds: [], source: 'MANUAL', actor,
-      note: `Troca: devolvido ao receber ${list.map((g) => g.label).join('; ')}. Confira as condições antes de liberar.`,
-    });
-    returns.push(t.id);
+    try {
+      const t = await createTerm({
+        kind: 'RETURN', parentId, parentItems: list.map((g) => g.replaces!.itemIndex), itemIds: [], source: 'MANUAL', actor,
+        note: `Troca: devolvido ao receber ${list.map((g) => g.label).join('; ')}. Confira as condições antes de liberar.`,
+      });
+      returns.push(t.id);
+    } catch (e) {
+      // o aparelho antigo já está em outra devolução em aberto: segue para a entrega, sem duplicar
+      if (!(e instanceof Error && e.message.includes('já constam'))) throw e;
+    }
   }
   const delivery = await createTerm({
     kind: 'DELIVERY', personId, itemIds: gaps.map((g) => g.id), source: 'MANUAL', actor,

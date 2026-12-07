@@ -8,10 +8,15 @@ import { KIND_LABEL, api, type Term } from './types';
 /**
  * `owner` = o próprio funcionário está assinando (pode usar a assinatura do Portal).
  * Caso contrário o TI coleta a assinatura do funcionário neste dispositivo.
+ * `others` = outros termos em aberto da mesma pessoa: vêm marcados e são assinados juntos, com uma assinatura só.
  */
-export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: {
-  term: Term; owner: boolean; portalSignature: boolean; onClose: () => void; onSigned: (t: Term) => void;
+export function SignDialog({ term, others = [], owner, portalSignature, onClose, onSigned }: {
+  term: Term; others?: Term[]; owner: boolean; portalSignature: boolean; onClose: () => void; onSigned: (t: Term, all: Term[]) => void;
 }) {
+  const [also, setAlso] = useState<string[]>(others.map((t) => t.id));
+  const group = [term, ...others.filter((t) => also.includes(t.id))];
+  const many = group.length > 1;
+  const itemCount = group.reduce((n, t) => n + t.items.length, 0);
   const [mode, setMode] = useState<'portal' | 'draw'>(owner && portalSignature ? 'portal' : 'draw');
   const [png, setPng] = useState<string | null>(null);
   const [agree, setAgree] = useState(false);
@@ -23,8 +28,8 @@ export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: 
   const submit = async () => {
     setBusy(true); setError('');
     try {
-      const res = await api(`/api/terms/${term.id}/sign`, { method: 'POST', body: JSON.stringify({ mode, png, saveToPortal: owner && !portalSignature && mode === 'draw' && savePortal }) });
-      onSigned(res.term);
+      const res = await api(`/api/terms/${term.id}/sign`, { method: 'POST', body: JSON.stringify({ mode, png, also: many ? also : [], saveToPortal: owner && !portalSignature && mode === 'draw' && savePortal }) });
+      onSigned(res.term, res.terms ?? [res.term]);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -37,15 +42,31 @@ export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: 
       <div role="dialog" aria-label="Assinar termo" onClick={(e) => e.stopPropagation()} className="max-h-[95vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#243049] bg-[#0c1220] p-5 shadow-2xl sm:rounded-2xl">
         <div className="mb-3 flex items-start justify-between gap-3">
           <div>
-            <h3 className="flex items-center gap-2 text-lg font-semibold text-slate-100"><PenLine className="h-5 w-5 text-[var(--acc)]" /> Assinar termo de {KIND_LABEL[term.kind].toLowerCase()}</h3>
-            <p className="text-sm text-slate-400">{term.employee.name} · {term.items.length} equipamento{term.items.length > 1 ? 's' : ''}</p>
+            <h3 className="flex items-center gap-2 text-lg font-semibold text-slate-100"><PenLine className="h-5 w-5 text-[var(--acc)]" /> {many ? `Assinar ${group.length} termos de uma vez` : `Assinar termo de ${KIND_LABEL[term.kind].toLowerCase()}`}</h3>
+            <p className="text-sm text-slate-400">{term.employee.name} · {itemCount} equipamento{itemCount > 1 ? 's' : ''}{many ? ' · uma assinatura só' : ''}</p>
           </div>
           <button type="button" onClick={onClose} aria-label="Fechar" className="rounded-lg p-1 text-slate-400 hover:bg-white/5"><X className="h-5 w-5" /></button>
         </div>
 
-        <ul className="mb-4 space-y-1 rounded-xl border border-[#243049] bg-[#0f1627] p-3 text-sm text-slate-300">
-          {term.items.map((i, n) => <li key={n}><b className="text-slate-100">{i.equipamento}</b> {[i.marca, i.modelo].filter(Boolean).join(' ')} {i.serie && <span className="font-mono text-xs text-slate-500">· {i.serie}</span>}</li>)}
-        </ul>
+        <div className="mb-4 space-y-2">
+          {[term, ...others].map((t) => {
+            const on = t.id === term.id || also.includes(t.id);
+            return (
+              <section key={t.id} className={`rounded-xl border border-[#243049] bg-[#0f1627] p-3 text-sm text-slate-300 transition ${on ? '' : 'opacity-50'}`}>
+                {others.length > 0 && (
+                  <label className="mb-1.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    <input type="checkbox" checked={on} disabled={t.id === term.id} onChange={() => setAlso((a) => (a.includes(t.id) ? a.filter((x) => x !== t.id) : [...a, t.id]))} className="accent-[var(--acc)]" />
+                    {KIND_LABEL[t.kind]}{t.id === term.id ? ' · este termo' : ''}
+                  </label>
+                )}
+                <ul className="space-y-1">
+                  {t.items.map((i, n) => <li key={n}><b className="text-slate-100">{i.equipamento}</b> {[i.marca, i.modelo].filter(Boolean).join(' ')} {i.serie && <span className="font-mono text-xs text-slate-500">· {i.serie}</span>}</li>)}
+                </ul>
+              </section>
+            );
+          })}
+          {others.length > 0 && <p className="text-xs text-slate-500">Os termos marcados são assinados juntos. Desmarque para assinar só este.</p>}
+        </div>
 
         {owner && portalSignature && (
           <div className="mb-3 flex gap-2 text-sm">
@@ -74,7 +95,7 @@ export function SignDialog({ term, owner, portalSignature, onClose, onSigned }: 
 
         <div className="mt-4 flex justify-end gap-2">
           <button type="button" onClick={onClose} className="rounded-lg border border-[#243049] px-4 py-2 text-sm text-slate-300 hover:bg-white/5">Cancelar</button>
-          <button type="button" disabled={!ready || busy} onClick={submit} className="rounded-lg bg-[var(--acc)] px-4 py-2 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-40">{busy ? 'Assinando…' : 'Assinar termo'}</button>
+          <button type="button" disabled={!ready || busy} onClick={submit} className="rounded-lg bg-[var(--acc)] px-4 py-2 text-sm font-semibold text-slate-950 transition hover:brightness-110 disabled:opacity-40">{busy ? 'Assinando…' : many ? `Assinar os ${group.length} termos` : 'Assinar termo'}</button>
         </div>
       </div>
     </div>

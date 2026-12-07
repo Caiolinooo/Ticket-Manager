@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { ReturnPicker, type ReturnChoice } from './return-picker';
-import { api, type Term } from './types';
+import { api, normName, type Term } from './types';
 
 interface PersonHit { id: string; name: string; email: string; position: string; department: string; active: boolean; status?: 'ACTIVE' | 'DISMISSED' | 'DEACTIVATED' }
 interface InvItem { id: string; sheet: string; type: string; brand: string; model: string; serial: string; assetName: string; assignedTo: string }
@@ -47,6 +47,9 @@ export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Te
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   const who = manual ? manualName.trim() : person?.name;
   const canCreate = kind === 'RETURN' ? !!ret : !!who && picked.length > 0;
+  // a pessoa já tem entrega em aberto: o que for escolhido entra nela (um termo só)
+  const holderId = manual ? `manual:${normName(manualName)}` : person?.id;
+  const openDelivery = kind === 'DELIVERY' && !!holderId && terms.some((t) => t.kind === 'DELIVERY' && (t.status === 'DRAFT' || t.status === 'PENDING') && t.portalUserId === holderId);
 
   const submit = async () => {
     setBusy(true); setError('');
@@ -96,6 +99,8 @@ export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Te
         {(person || manual) && (
           <section className="mt-4">
             <h4 className="mb-1.5 text-sm font-semibold text-slate-200">Equipamentos</h4>
+            {openDelivery && <p className="mb-2 rounded-lg border border-sky-400/30 bg-sky-400/5 px-2.5 py-1.5 text-xs text-sky-200">Esta pessoa já tem um termo de entrega em aberto. O que você marcar entra nele; não é criado outro termo.</p>}
+            {!openDelivery && assigned.length > 1 && <p className="mb-2 text-xs text-slate-500">Tudo o que a planilha mostra com a pessoa já vem marcado, para sair num termo só.</p>}
             <>
                 {!!assigned.length && <p className="mb-1 text-xs text-slate-500">Atribuídos a esta pessoa na planilha:</p>}
                 <ul className="space-y-1">
@@ -121,7 +126,7 @@ export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Te
         {error && <p role="alert" className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300">{error}</p>}
         <div className="mt-5 flex justify-end gap-2">
           <button type="button" onClick={onClose} className="rounded-lg border border-[#243049] px-4 py-2 text-sm text-slate-300 hover:bg-white/5">Cancelar</button>
-          <button type="button" disabled={!canCreate || busy} onClick={submit} className="rounded-lg bg-[var(--acc)] px-4 py-2 text-sm font-semibold text-slate-950 hover:brightness-110 disabled:opacity-40">Criar termo</button>
+          <button type="button" disabled={!canCreate || busy} onClick={submit} className="rounded-lg bg-[var(--acc)] px-4 py-2 text-sm font-semibold text-slate-950 hover:brightness-110 disabled:opacity-40">{openDelivery ? 'Incluir no termo em aberto' : 'Criar termo'}</button>
         </div>
       </div>
     </div>
