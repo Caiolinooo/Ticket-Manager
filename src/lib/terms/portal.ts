@@ -44,7 +44,7 @@ async function query<T>(sql: string, params: unknown[] = []): Promise<T[]> {
 
 let cache: { at: number; people: Person[] } | null = null;
 
-const PERSONAL_MAIL = /@(gmail|hotmail|outlook|live|yahoo|icloud|bol|uol|terra)\./i;
+export const PERSONAL_MAIL = /@(gmail|hotmail|outlook|live|yahoo|icloud|bol|uol|terra)\./i;
 
 /**
  * O Portal tem contas duplicadas da mesma pessoa: a corporativa ("Cristina Beghelli", @groupabz.com) e o cadastro

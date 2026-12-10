@@ -11,8 +11,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     const { id } = await params;
     const { decision, values, note } = await request.json();
     if (!['approve', 'reject', 'override'].includes(decision)) return fail('Decisão inválida', 400);
-    const change = await decide(auth.user, id, decision, values, note);
-    return NextResponse.json({ success: true, change });
+    const res = await decide(auth.user, id, decision, values, note);
+    return NextResponse.json({ success: true, ...res });
   } catch (e) {
     return fail(e, 400);
   }

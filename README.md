@@ -2,7 +2,7 @@
 
 Sistema de gestão de tickets de suporte que coleta mensagens de **Microsoft Exchange (e-mail)** e **Microsoft Teams** via Microsoft Graph, tria com IA e organiza o fluxo de aprovação/atendimento.
 
-**Versão:** 1.9.0  
+**Versão:** 1.10.0  
 **Autor:** Caio Correia  
 **Licença:** Proprietária — ver [LICENSE](./LICENSE) · mudanças em [CHANGELOG.md](./CHANGELOG.md)
 
@@ -160,6 +160,7 @@ Aba **Termos** do painel Admin (e bloco "Termos de responsabilidade" no Portal d
 - **Vínculos**: o campo "Usuário" da planilha é texto livre; a tela *Vínculos de usuários* liga cada nome a um cadastro do Portal (ou marca como "não é pessoa").
 - **Assinatura**: o funcionário assina no Portal do Cliente (assinatura cadastrada no Portal ou desenhada na tela) ou o TI coleta no próprio dispositivo. Fica registrado data, IP e um código de verificação; termo assinado é imutável.
 - **Exportar**: Word e PDF, com ou sem assinatura. O PDF exige LibreOffice no servidor (`apt install libreoffice-writer`; `LIBREOFFICE_BIN` opcional).
+- **Termo ↔ estoque**: ao assinar, a planilha é atualizada sozinha. Entrega: *Usuário* = login corporativo da pessoa (sem e-mail corporativo, nome e sobrenome), *Status* = USO e quem tinha o item vai para *Último usuário*. Devolução: *Status* = ESTOQUE com *Usuário* vazio (abas com Status) ou *Usuário* = ESTOQUE (Monitores, Celulares); `ESTOQUE/defeito` se a devolução marcou defeito. Devolução nunca tira o item de uma terceira pessoa. A alteração fica no histórico do item (origem "termo") e do termo; se a planilha estiver aberta no Excel, o termo registra a falha e o botão **Atualizar estoque** tenta de novo (mostra antes o que vai mudar). No sentido inverso, trocar o *Usuário* (ou pôr ESTOQUE/DESCARTE no *Status*) pelo painel do estoque abre o termo preparado — entrega para quem recebeu, devolução para quem tinha termo assinado — com atalho para liberar ou coletar a assinatura; nome que o Portal não reconhece pede a pessoa e grava o vínculo.
 - **Pasta de rede**: o termo assinado é copiado para `SMB_TERMOS_DIR` (`1 - ... (pdf)`, `2 - ... (word)`, `3 - ... Devolução (pdf)`), sem sobrescrever arquivos existentes.
 - **Termos antigos**: *Importar termos antigos* (admin) lê os Words/PDFs que já estão na pasta de rede e cria o histórico (entrega assinada em papel + PDF escaneado anexo; devoluções com data e itens deduzidos, marcadas "conferir"). É seguro repetir. Todo termo de entrega, antigo ou novo, serve de origem para a **devolução** (*Registrar devolução*).
 - **Leitura por IA**: os PDFs escaneados sem texto foram lidos uma vez por um modelo de visão local da VM (`src/lib/terms/legacy-ocr.ts`): condições das devoluções e equipamentos das entregas só com PDF; tudo marcado "Lido por IA — conferir".
@@ -365,7 +366,7 @@ pm2 logs ticket-manager --lines 100
 
 ## Versionamento
 
-- Semântico em `package.json` (atual: **1.9.0**)
-- Tags Git: `v1.9.0`, …
+- Semântico em `package.json` (atual: **1.10.0**)
+- Tags Git: `v1.10.0`, `v1.9.0`, …
 - Histórico: [CHANGELOG.md](./CHANGELOG.md)
 - Repositório privado no GitHub (conta do mantenedor)

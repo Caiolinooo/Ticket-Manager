@@ -40,6 +40,14 @@ export function isInStock(p: Pick<Promoted, 'status' | 'assignedTo'>): boolean {
   return /estoque/i.test(p.status) || /^estoque$/i.test(p.assignedTo.trim());
 }
 
+/**
+ * Quem está com o equipamento, para fins de termo: vazio quando a linha diz que ele está no estoque, descartado
+ * ou devolvido (mesmo que o nome do último usuário tenha ficado na coluna "Usuário").
+ */
+export function holderOf(p: Pick<Promoted, 'status' | 'assignedTo'>): string {
+  return /estoque|descart|sucata|baixa|devolvid/i.test(`${p.status} ${p.assignedTo}`) ? '' : p.assignedTo.trim();
+}
+
 function cellText(cell: ExcelJS.Cell): string {
   const v = cell.value;
   if (v === null || v === undefined) return '';

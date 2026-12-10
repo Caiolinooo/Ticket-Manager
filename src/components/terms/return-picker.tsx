@@ -8,8 +8,8 @@ const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 
 export interface ReturnChoice { parentId: string; parentItems: number[] }
 
 /** Escolha do termo de entrega (novo ou antigo importado) e dos equipamentos que estão sendo devolvidos. */
-export function ReturnPicker({ terms, preset, onChange }: { terms: Term[]; preset?: Term | null; onChange: (c: ReturnChoice | null) => void }) {
-  const [q, setQ] = useState('');
+export function ReturnPicker({ terms, preset, initialQuery, onChange }: { terms: Term[]; preset?: Term | null; initialQuery?: string; onChange: (c: ReturnChoice | null) => void }) {
+  const [q, setQ] = useState(initialQuery ?? '');
   const [parent, setParent] = useState<Term | null>(preset ?? null);
   const [statuses, setStatuses] = useState<Array<ItemStatus | null>>([]);
   const [picked, setPicked] = useState<number[]>([]);

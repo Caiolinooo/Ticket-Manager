@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Ban, Download, FileText, Paperclip, PenLine, Save, Send, Undo2, X } from 'lucide-react';
+import { AlertTriangle, Ban, Download, FileText, PackageCheck, Paperclip, PenLine, Save, Send, Undo2, X } from 'lucide-react';
 import { PersonBadge } from './person-badge';
 import { HOLD_TONE, KIND_LABEL, STATUS, api, fmt, legacyOf, toInputDate, type Condition, type Employee, type Equip, type ItemStatus, type Term } from './types';
 
@@ -73,6 +73,19 @@ export function TermDrawer({ term, admin, related = [], onClose, onChanged, onOp
       }),
     });
     return { term: res.term as Term, others: res.others as Term[] | undefined };
+  });
+
+  /** Reaplica na planilha o que o termo assinado diz (é automático na assinatura; aqui serve para tentar de novo). */
+  const [stockLines, setStockLines] = useState<string[] | null>(null);
+  const syncStock = () => run(async () => {
+    const plan = await api(`/api/terms/${term.id}/stock?dry=1`, { method: 'POST', body: '{}' });
+    const changes = plan.changes as Array<{ label: string; values: Record<string, string>; reason: string }>;
+    if (!changes.length) { setStockLines(plan.lines); return term; }
+    const text = changes.map((c) => `• ${c.label}${c.reason ? ` (${c.reason})` : ''}\n   ${Object.entries(c.values).map(([k, v]) => `${k} = ${v || '(vazio)'}`).join('; ')}`).join('\n');
+    if (!confirm(`Gravar na planilha do estoque?\n\n${text}`)) return term;
+    const res = await api(`/api/terms/${term.id}/stock`, { method: 'POST', body: '{}' });
+    setStockLines(res.lines);
+    return res.term as Term;
   });
 
   const cancel = () => {
@@ -207,7 +220,11 @@ export function TermDrawer({ term, admin, related = [], onClose, onChanged, onOp
               {term.kind === 'DELIVERY' && term.status === 'SIGNED' && (
                 <button type="button" onClick={() => onReturn(term)} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--acc)]/50 px-2.5 py-1.5 text-xs font-medium text-[var(--acc)] transition hover:bg-[var(--acc)]/10"><Undo2 className="h-3.5 w-3.5" /> Registrar devolução</button>
               )}
+              {!legacy && term.status === 'SIGNED' && (
+                <button type="button" disabled={busy} onClick={() => void syncStock()} title="A planilha é atualizada sozinha quando o termo é assinado; use para conferir ou tentar de novo" className={`${dlBtn} disabled:opacity-50`}><PackageCheck className="h-3.5 w-3.5" /> {busy ? 'Gravando na planilha…' : 'Atualizar estoque'}</button>
+              )}
             </div>
+            {stockLines && <ul className="mt-2 space-y-0.5 rounded-lg border border-[#243049] bg-[#0f1627] p-2 text-xs text-slate-300">{stockLines.length ? stockLines.map((l, i) => <li key={i}>{l}</li>) : <li>Nada a alterar no estoque.</li>}</ul>}
             {editable && !legacy && <p className="mt-1.5 text-xs text-slate-500">Salve as alterações antes de exportar para sair com os dados atuais.</p>}
             {retention && <p className="mt-2 text-xs text-slate-500">Arquivo: {retention}.</p>}
             {legacy && term.signedAt && <p className="mt-2 text-xs text-slate-400">Assinado em papel em {new Date(term.signedAt).toLocaleDateString('pt-BR')}{legacy.approxDate ? ' (data aproximada)' : ''}{legacy.extraPdfs?.length ? ` · ${legacy.extraPdfs.length} cópia(s) idêntica(s) na pasta` : ''}</p>}

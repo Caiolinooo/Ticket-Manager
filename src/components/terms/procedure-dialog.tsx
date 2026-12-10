@@ -7,7 +7,7 @@ const STEPS: Array<{ title: string; rule: string; system: string }> = [
   {
     title: '1. Admissão',
     rule: 'O colaborador lê e assina o Termo de Responsabilidade – TI (AN-TI-002) no ato da admissão, presencial ou eletronicamente (PR-TI-01).',
-    system: 'Ao colocar o nome dele no campo "Usuário" da planilha (ou pelo painel), nasce o rascunho de entrega com os dados do Portal e do estoque. A TI confere, libera, e ele assina no Portal (assinatura cadastrada ou desenhada) ou a TI coleta no próprio dispositivo. "Rastrear → Ativos sem termo" mostra quem ainda falta.',
+    system: 'Ao colocar o nome dele no campo "Usuário" da planilha (ou pelo painel), nasce o rascunho de entrega com os dados do Portal e do estoque. A TI confere, libera, e ele assina no Portal (assinatura cadastrada ou desenhada) ou a TI coleta no próprio dispositivo. Pelo painel do estoque, o termo preparado aparece logo depois de salvar. Ao assinar, a planilha passa o equipamento para a pessoa (Usuário e Status USO) sozinha. "Rastrear → Ativos sem termo" mostra quem ainda falta.',
   },
   {
     title: '2. Troca, reparo ou novo equipamento',
@@ -17,7 +17,7 @@ const STEPS: Array<{ title: string; rule: string; system: string }> = [
   {
     title: '3. Desligamento',
     rule: 'Na rescisão, o colaborador devolve todo o equipamento, completo e em bom estado, considerando o tempo de uso (AN-TI-002). Dano por mau uso ou extravio pode ser cobrado.',
-    system: 'Quando o RH marca "Desligado" no Portal e a planilha ainda mostra equipamento com a pessoa, o sistema cria de hora em hora o rascunho de devolução e lista tudo em "Rastrear → Desligados com equipamento". Depois de assinar a devolução, atualize o "Usuário" na planilha (ex.: ESTOQUE).',
+    system: 'Quando o RH marca "Desligado" no Portal e a planilha ainda mostra equipamento com a pessoa, o sistema cria de hora em hora o rascunho de devolução e lista tudo em "Rastrear → Desligados com equipamento". Ao assinar a devolução, a planilha volta o equipamento para o ESTOQUE sozinha (ESTOQUE/defeito se a devolução marcou defeito) e guarda a pessoa em "Último usuário".',
   },
   {
     title: '4. Arquivo e guarda',

@@ -5,6 +5,24 @@ Todas as mudanças relevantes do Ticket Manager são documentadas neste arquivo.
 Formato inspirado em [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/).
 Versionamento: [SemVer](https://semver.org/lang/pt-BR/).
 
+## [1.10.0] - 2026-12-10
+
+### Added
+- **Termo assinado atualiza o estoque**: ao assinar, a planilha do inventário é gravada sozinha. Entrega: *Usuário* = login corporativo da pessoa (sem e-mail corporativo, nome e sobrenome), *Status* = USO e quem tinha o equipamento vai para *Último usuário*. Devolução: *Status* = ESTOQUE com *Usuário* vazio (abas com Status) ou *Usuário* = ESTOQUE (Monitores e Celulares), `ESTOQUE/defeito` quando a devolução marca defeito; a pessoa fica em *Último usuário*. Devolução nunca tira o equipamento de uma terceira pessoa. A alteração aparece no histórico do item (origem "termo assinado") e no histórico do termo.
+- **Atualizar estoque** na gaveta do termo assinado: mostra o que vai mudar, pede confirmação e grava. Serve para tentar de novo quando a planilha estava aberta no Excel na hora da assinatura (a falha fica no histórico do termo; a assinatura nunca é perdida) e para termos assinados antes desta versão.
+- **Baixa ou entrada no estoque sugere o termo**: ao salvar (ou aprovar) uma troca de *Usuário* no painel do estoque, abre o termo preparado — entrega para quem recebeu, devolução para quem tinha entrega assinada — com **Abrir e coletar assinatura** e **Liberar para o funcionário assinar**, sem trocar de aba. Nome que o Portal não reconhece mostra as pessoas parecidas (o vínculo fica salvo) ou abre *Novo termo* com o equipamento já marcado; quem devolveu sem termo assinado no sistema ganha o atalho *Registrar devolução*.
+- Rota `POST /api/terms/{id}/stock` (`?dry=1` só mostra o plano).
+
+### Changed
+- Pôr ESTOQUE, DESCARTE ou DEVOLVIDA no *Status* (mesmo deixando o nome em *Usuário*) conta como baixa e prepara a devolução, tanto pelo painel quanto editando a planilha direto.
+- A devolução automática reconhece o equipamento de termos antigos em papel pelo número de série/asset quando o termo não está ligado à linha do estoque, e considera as contas duplicadas da pessoa no Portal.
+- *Como funciona* (aba Termos) descreve a atualização automática da planilha.
+- `package.json` → **1.10.0**.
+
+### Fixed
+- Termos assinados não mexiam no estoque: a devolução da Ana Torres (notebook 7MR7T73, 10/12) e a da Poliana Silva (monitor F4D2C03, 02/12) continuavam "em uso" na planilha.
+- Mudar o *Usuário* no estoque criava o rascunho do termo em silêncio, só visível na aba Termos.
+
 ## [1.9.0] - 2026-12-07
 
 ### Added

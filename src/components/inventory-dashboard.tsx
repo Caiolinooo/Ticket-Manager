@@ -6,6 +6,7 @@ import {
   Clock, FileSpreadsheet, LayoutGrid, Rows3, SlidersHorizontal, Star, AlertTriangle, Pencil, CheckCircle2,
 } from 'lucide-react';
 import { CustomizePanel } from './inventory/customize';
+import { TermPrompt, needsPrompt, type TermEffect } from './terms/term-prompt';
 import { ItemDrawer } from './inventory/drawer';
 import { usePrefs } from './inventory/prefs';
 import { ALERTS, buildCtx, kindOf, toneHex, TONES, tagsOf, type Tag } from './inventory/tags';
@@ -50,6 +51,7 @@ export function InventoryDashboard() {
   const [modal, setModal] = useState<{ item: Item | null; sheet: string } | null>(null);
   const [form, setForm] = useState<Values>({});
   const [override, setOverride] = useState<{ id: string; values: Values } | null>(null);
+  const [termPrompt, setTermPrompt] = useState<{ effect: TermEffect; label: string; serial: string } | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
   const refresh = useCallback(async () => {
@@ -178,6 +180,8 @@ export function InventoryDashboard() {
       : { sheet: modal.sheet, values: Object.fromEntries(Object.entries(form).filter(([, v]) => v)) };
     const res = await api(modal.item ? `/api/inventory/${modal.item.id}` : '/api/inventory', { method: modal.item ? 'PATCH' : 'POST', body: JSON.stringify(body) });
     setModal(null);
+    // entrada/baixa de equipamento com alguém: sugere o termo de entrega/devolução já preparado
+    if (needsPrompt(res.terms)) setTermPrompt({ effect: res.terms, label: res.change?.itemLabel || (modal.item ? titleOf(modal.item) : ''), serial: modal.item?.serial ?? '' });
     return res.applied ? 'Alteração aplicada e gravada na planilha.' : 'Alteração enviada para aprovação do administrador.';
   });
 
@@ -191,8 +195,9 @@ export function InventoryDashboard() {
   };
 
   const decide = (id: string, decision: 'approve' | 'reject' | 'override', values?: Values) => run(async () => {
-    await api(`/api/inventory/changes/${id}`, { method: 'POST', body: JSON.stringify({ decision, values }) });
+    const res = await api(`/api/inventory/changes/${id}`, { method: 'POST', body: JSON.stringify({ decision, values }) });
     setOverride(null);
+    if (needsPrompt(res.terms)) setTermPrompt({ effect: res.terms, label: res.change?.itemLabel ?? '', serial: '' });
     return decision === 'reject' ? 'Alteração negada.' : 'Alteração aplicada na planilha.';
   });
 
@@ -506,6 +511,8 @@ export function InventoryDashboard() {
           </div>
         </div>
       )}
+
+      {termPrompt && <TermPrompt effect={termPrompt.effect} itemLabel={termPrompt.label} serial={termPrompt.serial} admin={admin} onClose={() => { setTermPrompt(null); void refresh(); }} />}
 
       {msg && (
         <div role="status" className={`fixed bottom-5 left-1/2 z-[60] max-w-[90vw] -translate-x-1/2 rounded-xl border px-4 py-2.5 text-sm shadow-xl backdrop-blur ${msg.ok ? 'border-emerald-500/40 bg-emerald-950/90 text-emerald-200' : 'border-rose-500/40 bg-rose-950/90 text-rose-200'}`}>{msg.text}</div>

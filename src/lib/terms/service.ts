@@ -9,7 +9,7 @@ import { kindOf } from '@/components/inventory/tags';
 import { putFileUnique } from '@/lib/inventory/smb';
 import { renderTermDocx, type Condition, type EmployeeSnap, type Equip, type TermDoc } from './docx';
 import { docxToPdf } from './pdf';
-import { canonicalId, norm, portalState, resolveLabel, type LinkInfo, type Person, type PortalState, type Resolution } from './match';
+import { canonicalId, norm, portalState, resolveLabel, suggest, type LinkInfo, type Person, type PortalState, type Resolution } from './match';
 import { fetchPortalSignature, findPersonByEmail, getPerson, listPeople, savePortalSignature } from './portal';
 
 export type TermKind = 'DELIVERY' | 'RETURN';
@@ -235,41 +235,88 @@ async function createReturn(input: CreateInput) {
 
 const open = (t: ResponsibilityTerm) => t.status === 'DRAFT' || t.status === 'PENDING';
 
-async function onRelease(itemId: string, person: Person, by: string) {
-  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, status: { not: 'CANCELED' } }, orderBy: { eventDate: 'desc' } });
+/** O que a mudança de responsável fez nos termos — a tela do estoque usa isto para sugerir o próximo passo. */
+export interface TermEffect {
+  itemId: string;
+  /** rascunhos de entrega/devolução criados ou alterados por esta mudança */
+  termIds: string[];
+  /** a entrega já está coberta por um termo assinado */
+  coveredBy: string | null;
+  /** quem ficou com o equipamento não foi reconhecido no Portal: o operador escolhe a pessoa */
+  unresolved: { label: string; candidates: Array<{ id: string; name: string }> } | null;
+  /** quem devolveu não tinha entrega assinada deste equipamento (não há devolução a registrar) */
+  releasedWithoutTerm: string | null;
+}
+
+/** "ESTOQUE", "ESTOQUE/defeito", "DESCARTE"… no campo Usuário não são pessoas. */
+export const notAPerson = (label: string) => /estoque|descart|sucata|baixa|devolvid|^-+$/i.test(label.trim());
+
+async function onRelease(itemId: string, person: Person, by: string): Promise<{ ids: string[]; hadTerm: boolean }> {
+  const ids: string[] = [];
+  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: { in: await accountsOf(person.id) }, status: { not: 'CANCELED' } }, orderBy: { eventDate: 'desc' } });
   // ainda não assinado: tira o item do rascunho de entrega
   for (const t of terms.filter((x) => x.kind === 'DELIVERY' && open(x) && itemsOf(x).some((i) => i.itemId === itemId))) {
     const left = itemsOf(t).filter((i) => i.itemId !== itemId);
     if (left.length) await log(t.id, by, 'Equipamento removido: deixou de estar com o funcionário', { items: json(left) });
     else await log(t.id, by, 'Cancelado: nenhum equipamento restante', { items: json(left), status: 'CANCELED' });
+    if (left.length) ids.push(t.id);
   }
+  // termo antigo sem vínculo com a linha do estoque: reconhece o equipamento pelo número de série/asset
+  const inv = await prisma.inventoryItem.findUnique({ where: { id: itemId }, select: { serial: true, assetName: true } });
+  const keys = new Set([inv?.serial ?? '', inv?.assetName ?? ''].filter((k) => norm(k).length >= 4 && /\d/.test(k)).map(norm));
+  const same = (i: TermItem) => (i.itemId ? i.itemId === itemId : !!i.serie && keys.has(norm(i.serie)));
+  const covered = terms.some((x) => x.kind === 'DELIVERY' && itemsOf(x).some(same));
   // já assinado e ainda não devolvido: cria o rascunho de devolução (ou entra no que já está aberto)
-  const delivery = terms.find((x) => x.kind === 'DELIVERY' && x.status === 'SIGNED' && itemsOf(x).some((i) => i.itemId === itemId)
-    && !terms.some((r) => r.kind === 'RETURN' && r.parentId === x.id && itemsOf(r).some((i) => i.itemId === itemId)));
-  if (!delivery) return;
-  await createTerm({ kind: 'RETURN', personId: person.id, itemIds: [itemId], parentId: delivery.id, source: 'AUTO', actor: { name: by } });
+  const delivery = terms.find((x) => x.kind === 'DELIVERY' && x.status === 'SIGNED' && itemsOf(x).some(same)
+    && !terms.some((r) => r.kind === 'RETURN' && r.parentId === x.id && itemsOf(r).some(same)));
+  if (delivery) {
+    const parentItems = itemsOf(delivery).flatMap((i, n) => (same(i) ? [n] : []));
+    const ret = await createTerm({ kind: 'RETURN', personId: person.id, itemIds: [itemId], parentItems, parentId: delivery.id, source: 'AUTO', actor: { name: by } })
+      .catch((e) => { console.error('[termos] devolução automática:', e instanceof Error ? e.message : e); return null; });
+    if (ret) ids.push(ret.id);
+  }
+  return { ids, hadTerm: covered };
 }
 
-async function onAssign(itemId: string, person: Person, by: string) {
-  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: person.id, kind: 'DELIVERY', status: { not: 'CANCELED' } }, orderBy: { createdAt: 'desc' } });
+async function onAssign(itemId: string, person: Person, by: string): Promise<{ id: string; covered: boolean }> {
+  const terms = await prisma.responsibilityTerm.findMany({ where: { portalUserId: { in: await accountsOf(person.id) }, kind: 'DELIVERY', status: { not: 'CANCELED' } }, orderBy: { createdAt: 'desc' } });
   const returned = async (d: ResponsibilityTerm) => (await prisma.responsibilityTerm.findMany({ where: { parentId: d.id, status: { not: 'CANCELED' } }, omit: NO_PNG })).some((r) => itemsOf(r).some((i) => i.itemId === itemId));
-  for (const d of terms) if (itemsOf(d).some((i) => i.itemId === itemId) && !(d.status === 'SIGNED' && (await returned(d)))) return; // já coberto
-  await createTerm({ kind: 'DELIVERY', personId: person.id, itemIds: [itemId], source: 'AUTO', actor: { name: by } }); // entra na entrega em aberto, se houver
+  for (const d of terms) if (itemsOf(d).some((i) => i.itemId === itemId) && !(d.status === 'SIGNED' && (await returned(d)))) return { id: d.id, covered: d.status === 'SIGNED' }; // já coberto
+  const t = await createTerm({ kind: 'DELIVERY', personId: person.id, itemIds: [itemId], source: 'AUTO', actor: { name: by } }); // entra na entrega em aberto, se houver
+  return { id: t.id, covered: false };
 }
 
-/** Chamado quando o campo "Usuário" de um equipamento muda. Nunca lança: falha aqui não pode travar a planilha. */
-export async function afterAssignmentChange(itemId: string, before: string, after: string, by = 'Sistema'): Promise<void> {
+/**
+ * Chamado quando o campo "Usuário" de um equipamento muda: prepara o rascunho de entrega para quem recebeu e o de
+ * devolução para quem tinha entrega assinada. Nunca lança: falha aqui não pode travar a planilha.
+ */
+export async function afterAssignmentChange(itemId: string, before: string, after: string, by = 'Sistema'): Promise<TermEffect | null> {
   try {
-    if (norm(before) === norm(after)) return;
+    if (norm(before) === norm(after)) return null;
     const [people, links] = [await listPeople(), await loadLinks()];
-    const prev = before.trim() ? resolveLabel(before, people, links) : null;
-    const next = after.trim() ? resolveLabel(after, people, links) : null;
+    const prev = before.trim() && !notAPerson(before) ? resolveLabel(before, people, links) : null;
+    const next = after.trim() && !notAPerson(after) ? resolveLabel(after, people, links) : null;
     const prevP = prev?.kind === 'person' ? prev.person : null;
     const nextP = next?.kind === 'person' ? next.person : null;
-    if (prevP && prevP.id !== nextP?.id) await onRelease(itemId, prevP, by);
-    if (nextP && nextP.id !== prevP?.id) await onAssign(itemId, nextP, by);
+    const effect: TermEffect = { itemId, termIds: [], coveredBy: null, unresolved: null, releasedWithoutTerm: null };
+    if (prevP && prevP.id !== nextP?.id) {
+      const r = await onRelease(itemId, prevP, by);
+      effect.termIds.push(...r.ids);
+      if (!r.hadTerm) effect.releasedWithoutTerm = prevP.name;
+    }
+    if (nextP && nextP.id !== prevP?.id) {
+      const r = await onAssign(itemId, nextP, by);
+      if (r.covered) effect.coveredBy = r.id; else effect.termIds.push(r.id);
+    }
+    if (next && (next.kind === 'ambiguous' || next.kind === 'none')) {
+      const cands = next.kind === 'ambiguous' ? next.candidates : suggest(after, people);
+      effect.unresolved = { label: after.trim(), candidates: cands.map((p) => ({ id: p.id, name: p.name })) };
+    }
+    effect.termIds = [...new Set(effect.termIds)];
+    return effect;
   } catch (e) {
     console.error('[termos] falha ao criar termo automático:', e instanceof Error ? e.message : e);
+    return null;
   }
 }
 
@@ -377,7 +424,7 @@ export async function signTerm(id: string, input: SignInput, signer: SessionUser
     const saved = await savePortalSignature(canonicalId(t.portalUserId, await listPeople()), png).catch(() => false);
     await log(id, signer.name, saved ? 'Assinatura desenhada salva como assinatura do funcionário no Portal (a pedido dele)' : 'Assinatura não foi salva no Portal (já existe uma cadastrada ou o Portal não respondeu)');
   }
-  if (archive) void archiveToSmb(id); // cópia em PDF na pasta de rede; não bloqueia nem derruba a assinatura
+  if (archive) void afterSigned(id); // estoque + cópia em PDF na pasta de rede; não bloqueia nem derruba a assinatura
   return toView(await getTermRow(id));
 }
 
@@ -400,9 +447,22 @@ export async function signTogether(ids: string[], input: SignInput, signer: Sess
   for (const r of [...rows].sort((a, b) => Number(b.kind === 'RETURN') - Number(a.kind === 'RETURN'))) {
     out.push(await signTerm(r.id, { ...input, saveToPortal: input.saveToPortal && !out.length }, signer, false));
   }
-  // cópias para a rede uma de cada vez: duas devoluções da mesma pessoa têm o mesmo nome de arquivo e não podem se atropelar
-  void (async () => { for (const t of out) await archiveToSmb(t.id); })();
+  // um termo de cada vez (devoluções primeiro): duas devoluções da mesma pessoa têm o mesmo nome de arquivo na rede,
+  // e a devolução do aparelho antigo libera a linha da planilha antes de a entrega do novo ser gravada
+  void (async () => { for (const t of out) await afterSigned(t.id); })();
   return out;
+}
+
+/** Depois da assinatura: atualiza o estoque (planilha) e guarda a cópia na pasta de rede. Nada aqui derruba a assinatura. */
+async function afterSigned(id: string) {
+  await updateStockFromTerm(id).catch((e) => console.error('[termos] estoque:', e instanceof Error ? e.message : e));
+  await archiveToSmb(id);
+}
+
+/** Aplica no estoque o que o termo assinado diz (também usado para tentar de novo pela tela do termo). */
+export async function updateStockFromTerm(id: string): Promise<string[]> {
+  const { syncStockFromTerm } = await import('./stock');
+  return syncStockFromTerm(id, log);
 }
 
 /* ───────────── documentos ───────────── */

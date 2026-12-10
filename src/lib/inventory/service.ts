@@ -3,9 +3,9 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth';
 import { isAdminRole } from '@/lib/permissions';
-import { applyOps, newKey, parseWorkbook, promote, type SheetOp } from './sheet';
+import { applyOps, holderOf, newKey, parseWorkbook, promote, type SheetOp } from './sheet';
 import { readInventory, writeInventory, smbConfigured } from './smb';
-import { afterAssignmentChange } from '@/lib/terms/service';
+import { afterAssignmentChange, type TermEffect } from '@/lib/terms/service';
 
 export type FieldDiff = Record<string, { from: string; to: string }>;
 
@@ -66,7 +66,7 @@ async function syncInner(): Promise<SyncInfo> {
     if (!cur) {
       const item = await prisma.inventoryItem.create({ data: { sheet: r.sheet, rowKey: r.rowKey, ...p, data: json(r.data) } });
       created++;
-      if (!firstImport && p.assignedTo) void afterAssignmentChange(item.id, '', p.assignedTo, 'Planilha (edição direta)');
+      if (!firstImport && holderOf(p)) void afterAssignmentChange(item.id, '', holderOf(p), 'Planilha (edição direta)');
       if (!firstImport) {
         await prisma.inventoryChange.create({
           data: {
@@ -79,7 +79,7 @@ async function syncInner(): Promise<SyncInfo> {
       const diff = diffOf(cur.data as Record<string, string>, r.data);
       if (Object.keys(diff).length) {
         await prisma.inventoryItem.update({ where: { id: cur.id }, data: { ...p, data: json(r.data) } });
-        if (p.assignedTo !== cur.assignedTo) void afterAssignmentChange(cur.id, cur.assignedTo, p.assignedTo, 'Planilha (edição direta)');
+        if (holderOf(p) !== holderOf(cur)) void afterAssignmentChange(cur.id, holderOf(cur), holderOf(p), 'Planilha (edição direta)');
         await prisma.inventoryChange.create({
           data: {
             itemId: cur.id, sheet: r.sheet, rowKey: r.rowKey, itemLabel: label(r.data), action: 'UPDATE',
@@ -116,8 +116,12 @@ interface ChangeLike {
   id?: string; action: string; sheet: string; rowKey: string; itemId: string | null; diff: FieldDiff;
 }
 
+/** Troca de responsável causada pela gravação: os termos são tratados depois, fora da trava da planilha. */
+interface Assignment { itemId: string; before: string; after: string }
+interface Applied { itemId: string | null; rowKey: string; assignment: Assignment | null }
+
 /** Grava a alteração na planilha e depois no banco. Lança erro se a gravação no SMB falhar. */
-async function applyToSheetAndDb(ch: ChangeLike, actor = 'Painel'): Promise<{ itemId: string | null; rowKey: string }> {
+async function applyToSheetAndDb(ch: ChangeLike): Promise<Applied> {
   return locked(async () => {
     const { buffer } = await readInventory();
     const values = Object.fromEntries(Object.entries(ch.diff).map(([k, d]) => [k, d.to]));
@@ -131,7 +135,7 @@ async function applyToSheetAndDb(ch: ChangeLike, actor = 'Painel'): Promise<{ it
 
     if (ch.action === 'DELETE') {
       if (ch.itemId) await prisma.inventoryItem.delete({ where: { id: ch.itemId } }).catch(() => undefined);
-      return { itemId: null, rowKey: ch.rowKey };
+      return { itemId: null, rowKey: ch.rowKey, assignment: null };
     }
 
     const parsed = await parseWorkbook(out);
@@ -141,8 +145,7 @@ async function applyToSheetAndDb(ch: ChangeLike, actor = 'Painel'): Promise<{ it
       const item = await prisma.inventoryItem.create({
         data: { sheet: ch.sheet, rowKey: row.rowKey, ...promote(row.data), data: json(row.data) },
       });
-      if (item.assignedTo) void afterAssignmentChange(item.id, '', item.assignedTo, actor);
-      return { itemId: item.id, rowKey: row.rowKey };
+      return { itemId: item.id, rowKey: row.rowKey, assignment: holderOf(item) ? { itemId: item.id, before: '', after: holderOf(item) } : null };
     }
 
     const item = await prisma.inventoryItem.findUniqueOrThrow({ where: { id: ch.itemId! } });
@@ -150,10 +153,14 @@ async function applyToSheetAndDb(ch: ChangeLike, actor = 'Painel'): Promise<{ it
     const candidate = newKey(data, ch.rowKey);
     const rowKey = parsed.some((r) => r.sheet === ch.sheet && r.rowKey === candidate) ? candidate : ch.rowKey;
     await prisma.inventoryItem.update({ where: { id: item.id }, data: { rowKey, ...promote(data), data: json(data) } });
-    if (promote(data).assignedTo !== item.assignedTo) void afterAssignmentChange(item.id, item.assignedTo, promote(data).assignedTo, actor);
-    return { itemId: item.id, rowKey };
+    const [before, after] = [holderOf(item), holderOf(promote(data))];
+    return { itemId: item.id, rowKey, assignment: after !== before ? { itemId: item.id, before, after } : null };
   });
 }
+
+/** Rascunhos de termo para a troca de responsável (entrega para quem recebeu, devolução para quem tinha termo assinado). */
+const termsFor = (a: Assignment | null, actor: string): Promise<TermEffect | null> =>
+  a ? afterAssignmentChange(a.itemId, a.before, a.after, actor) : Promise.resolve(null);
 
 /* ───────────── propostas / decisões ───────────── */
 
@@ -200,12 +207,12 @@ export async function propose(user: SessionUser, input: ProposeInput) {
     return { change, applied: false };
   }
 
-  const res = await applyToSheetAndDb({ action: input.action, sheet, rowKey, itemId, diff }, user.name);
+  const res = await applyToSheetAndDb({ action: input.action, sheet, rowKey, itemId, diff });
   const change = await prisma.inventoryChange.create({
     data: { ...base, itemId: res.itemId ?? itemId, rowKey: res.rowKey, status: 'APPLIED', decidedById: user.id, decidedBy: user.name, decidedAt: new Date() },
   });
   notify();
-  return { change, applied: true };
+  return { change, applied: true, terms: await termsFor(res.assignment, user.name) };
 }
 
 export async function decide(admin: SessionUser, changeId: string, decision: 'approve' | 'reject' | 'override', values?: Record<string, string>, note?: string) {
@@ -219,7 +226,7 @@ export async function decide(admin: SessionUser, changeId: string, decision: 'ap
   if (decision === 'reject') {
     const updated = await prisma.inventoryChange.update({ where: { id: ch.id }, data: { status: 'REJECTED', ...decided } });
     notify();
-    return updated;
+    return { change: updated, terms: null };
   }
 
   let diff = ch.diff as unknown as FieldDiff;
@@ -229,13 +236,35 @@ export async function decide(admin: SessionUser, changeId: string, decision: 'ap
     for (const [k, v] of Object.entries(values)) if (!(k in diff)) diff[k] = { from: '', to: v };
   }
 
-  const res = await applyToSheetAndDb({ action: ch.action, sheet: ch.sheet, rowKey: ch.rowKey, itemId: ch.itemId, diff }, ch.authorName || admin.name);
+  const res = await applyToSheetAndDb({ action: ch.action, sheet: ch.sheet, rowKey: ch.rowKey, itemId: ch.itemId, diff });
   const updated = await prisma.inventoryChange.update({
     where: { id: ch.id },
     data: { status: decision === 'override' ? 'OVERRIDDEN' : 'APPLIED', diff: json(diff), itemId: res.itemId, rowKey: res.rowKey, ...decided },
   });
   notify();
-  return updated;
+  return { change: updated, terms: await termsFor(res.assignment, ch.authorName || admin.name) };
+}
+
+/**
+ * Alteração feita pelo sistema a partir de um termo assinado: grava direto na planilha (sem aprovação) e fica no
+ * histórico do item com a origem "TERM". Só mexe nas colunas que a aba já tem.
+ */
+export async function applySystemUpdate(itemId: string, values: Record<string, string>, author: string, note?: string) {
+  const item = await prisma.inventoryItem.findUnique({ where: { id: itemId } });
+  if (!item) throw new Error('Equipamento não está mais na planilha');
+  const cur = item.data as Record<string, string>;
+  const diff = diffOf(cur, { ...cur, ...values });
+  for (const k of Object.keys(diff)) if (!(k in cur)) delete diff[k];
+  if (!Object.keys(diff).length) return { change: null, diff, terms: null };
+  const res = await applyToSheetAndDb({ action: 'UPDATE', sheet: item.sheet, rowKey: item.rowKey, itemId, diff });
+  const change = await prisma.inventoryChange.create({
+    data: {
+      itemId, sheet: item.sheet, rowKey: res.rowKey, itemLabel: label(cur), action: 'UPDATE', diff: json(diff),
+      source: 'TERM', status: 'APPLIED', authorName: author, decidedBy: 'Sistema', decidedAt: new Date(), note: note ?? null,
+    },
+  });
+  notify();
+  return { change, diff, terms: await termsFor(res.assignment, author) };
 }
 
 /* ───────────── watcher ───────────── */

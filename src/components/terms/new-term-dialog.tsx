@@ -11,17 +11,20 @@ interface InvItem { id: string; sheet: string; type: string; brand: string; mode
 const field = 'w-full rounded-lg border border-[#243049] bg-[#0f1627] px-3 py-2 text-sm text-slate-100 outline-none focus:border-[var(--acc)]';
 const label = (i: Pick<InvItem, 'type' | 'brand' | 'model' | 'serial' | 'assetName'>) => `${i.type || ''} ${[i.brand, i.model].filter(Boolean).join(' ')} · ${i.assetName || i.serial || 's/ id'}`.trim();
 
-export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Term[]; preset?: Term | null; onClose: () => void; onCreated: (t: Term) => void }) {
-  const [kind, setKind] = useState<'DELIVERY' | 'RETURN'>(preset ? 'RETURN' : 'DELIVERY');
+/** `start`: abre já com o tipo, a busca e os equipamentos escolhidos (ex.: sugestão vinda do estoque). */
+export interface NewTermStart { kind: 'DELIVERY' | 'RETURN'; query?: string; itemIds?: string[] }
+
+export function NewTermDialog({ terms, preset, start, onClose, onCreated }: { terms: Term[]; preset?: Term | null; start?: NewTermStart; onClose: () => void; onCreated: (t: Term) => void }) {
+  const [kind, setKind] = useState<'DELIVERY' | 'RETURN'>(preset ? 'RETURN' : start?.kind ?? 'DELIVERY');
   const [ret, setRet] = useState<ReturnChoice | null>(null);
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(start?.kind === 'DELIVERY' ? start.query ?? '' : '');
   const [hits, setHits] = useState<PersonHit[]>([]);
   const [person, setPerson] = useState<PersonHit | null>(null);
   const [manual, setManual] = useState(false);
   const [manualName, setManualName] = useState('');
   const [assigned, setAssigned] = useState<InvItem[]>([]);
   const [all, setAll] = useState<InvItem[]>([]);
-  const [picked, setPicked] = useState<string[]>([]);
+  const [picked, setPicked] = useState<string[]>(start?.itemIds ?? []);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -38,7 +41,7 @@ export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Te
     setPerson(p); setHits([]); setQ(p.name);
     try {
       const r = await api(`/api/terms/people?personId=${p.id}`);
-      setAssigned(r.items); setPicked(r.items.map((i: InvItem) => i.id));
+      setAssigned(r.items); setPicked([...new Set([...(start?.itemIds ?? []), ...r.items.map((i: InvItem) => i.id)])]);
     } catch { setAssigned([]); }
   };
 
@@ -74,7 +77,7 @@ export function NewTermDialog({ terms, preset, onClose, onCreated }: { terms: Te
           ))}
         </div>}
 
-        {kind === 'RETURN' && <ReturnPicker terms={terms} preset={preset} onChange={setRet} />}
+        {kind === 'RETURN' && <ReturnPicker terms={terms} preset={preset} initialQuery={start?.kind === 'RETURN' ? start.query : undefined} onChange={setRet} />}
 
         {kind === 'DELIVERY' && <><label className="block text-xs text-slate-400">Funcionário
           {manual
